@@ -383,6 +383,100 @@ function startTaskPolling() {
   }, 1200);
 }
 
+/* ---------------- 视图：扫码登录 ---------------- */
+
+function renderLogin() {
+  app.innerHTML = `
+    <div class="page-head"><h1>扫码登录</h1><span class="sub">登录后可下载大会员画质（1080P60 / 4K）</span></div>
+    <div class="panel login-panel">
+      <div id="login-status" class="login-status">正在检查登录状态…</div>
+      <div id="qr-wrap" class="qr-wrap">
+        <div id="qr-box" class="qr-box"></div>
+        <div class="qr-tip" id="qr-tip">请使用 B 站客户端扫码</div>
+        <button class="ghost" type="button" id="qr-refresh">刷新二维码</button>
+      </div>
+    </div>`;
+
+  document.getElementById('qr-refresh')?.addEventListener('click', loadQrcode);
+  checkLoginStatus();
+}
+
+async function checkLoginStatus() {
+  const box = document.getElementById('login-status');
+  if (!box) return;
+  try {
+    const status = await api('/api/login/status');
+    if (status.loggedIn) {
+      box.innerHTML = `
+        <span class="dot success"></span> 已登录：<strong>${esc(status.username || '未知用户')}</strong>
+        <button class="ghost small" id="logout-btn" type="button">退出登录</button>`;
+      document.getElementById('logout-btn')?.addEventListener('click', async () => {
+        await api('/api/login/logout', { method: 'POST' });
+        renderLogin();
+      });
+      return;
+    }
+    box.innerHTML = '<span class="dot"></span> 未登录';
+  } catch (err) {
+    box.innerHTML = `<span class="dot failed"></span> 状态查询失败：${esc(err.message)}`;
+  }
+  loadQrcode();
+}
+
+async function loadQrcode() {
+  const qrBox = document.getElementById('qr-box');
+  const tip = document.getElementById('qr-tip');
+  if (!qrBox) return;
+
+  qrBox.innerHTML = '<div class="loading">正在获取二维码…</div>';
+  tip.textContent = '请使用 B 站客户端扫码';
+  tip.classList.remove('err');
+
+  let data;
+  try {
+    data = await api('/api/login/qrcode');
+  } catch (err) {
+    qrBox.innerHTML = `<div class="notice err">${esc(err.message)}</div>`;
+    return;
+  }
+
+  qrBox.innerHTML = data.svg;
+  pollLogin(data.sessionId);
+}
+
+function pollLogin(sessionId) {
+  clearPoll();
+  const tip = document.getElementById('qr-tip');
+  if (!tip) return;
+
+  pollTimer = setInterval(async () => {
+    let result;
+    try {
+      result = await api(`/api/login/poll?session=${encodeURIComponent(sessionId)}`);
+    } catch (err) {
+      clearPoll();
+      tip.textContent = `查询失败：${err.message}`;
+      tip.classList.add('err');
+      return;
+    }
+
+    if (result.loggedIn) {
+      clearPoll();
+      tip.textContent = `✅ 登录成功：${result.username || '登录态已保存'}`;
+      tip.classList.remove('err');
+      checkLoginStatus();
+      return;
+    }
+    if (result.code === 86038) {   // 二维码已过期
+      clearPoll();
+      tip.textContent = '二维码已过期，正在刷新…';
+      setTimeout(loadQrcode, 800);
+      return;
+    }
+    tip.textContent = result.message || '等待扫码…';
+  }, 2000);
+}
+
 /* ---------------- 路由 ---------------- */
 
 function route() {
@@ -390,11 +484,15 @@ function route() {
   const path = location.pathname;
 
   document.querySelectorAll('.nav a').forEach((el) => {
+    const key = el.dataset.route;
     el.classList.toggle('active',
-      el.dataset.route === 'download' ? path === '/download' : path === '/');
+      key === 'download' ? path === '/download'
+        : key === 'login' ? path === '/login'
+          : path === '/');
   });
 
   if (path === '/download') { renderDownload(); return; }
+  if (path === '/login') { renderLogin(); return; }
 
   const u = path.match(/^\/u\/([^/]+)\/?$/);
   if (u) { renderUploader(decodeURIComponent(u[1])); return; }

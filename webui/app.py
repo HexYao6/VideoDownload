@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.routing import Mount, Route
@@ -19,6 +20,16 @@ from starlette.staticfiles import StaticFiles
 
 from webui.auth import TokenAuthMiddleware
 from webui.library import find_video, load_library
+from webui.login import (
+    STATUS_EXPIRED,
+    STATUS_SUCCESS,
+    login_status,
+    logout,
+    manager as login_manager,
+    poll_qrcode,
+    render_qrcode_svg,
+    write_cookie_file,
+)
 from webui.tasks import TaskManager, run_task
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -51,6 +62,76 @@ async def page_video(request):
 async def page_download(request):
     """下载页。"""
     return _shell()
+
+
+async def page_login(request):
+    """扫码登录页。"""
+    return _shell()
+
+
+async def api_login_qrcode(request):
+    """申请一个登录二维码。"""
+    try:
+        login, content, qrcode_key = await run_in_threadpool(login_manager.create)
+    except Exception as exc:
+        return JSONResponse({"error": f"获取二维码失败：{exc}"}, status_code=502)
+
+    svg = await run_in_threadpool(render_qrcode_svg, content)
+    return JSONResponse(
+        {
+            "sessionId": login.session_id,
+            "qrcodeKey": qrcode_key,
+            "svg": svg,
+        }
+    )
+
+
+async def api_login_poll(request):
+    """轮询扫码登录状态。"""
+    session_id = request.query_params.get("session", "")
+    login = login_manager.get(session_id)
+    if login is None:
+        return JSONResponse({"error": "登录会话不存在或已过期，请刷新二维码"}, status_code=404)
+
+    try:
+        code, message, cookies = await run_in_threadpool(poll_qrcode, login)
+    except Exception as exc:
+        return JSONResponse({"error": f"查询登录状态失败：{exc}"}, status_code=502)
+
+    payload = {
+        "code": code,
+        "message": message,
+        "loggedIn": False,
+        "username": "",
+    }
+
+    if code == STATUS_SUCCESS:
+        if not cookies.get("SESSDATA"):
+            payload["error"] = "登录成功但没有拿到 SESSDATA，请重试"
+            return JSONResponse(payload)
+        path = await run_in_threadpool(write_cookie_file, cookies)
+        payload["loggedIn"] = True
+        payload["cookieFile"] = str(path)
+        # 再取一次用户名
+        status = await run_in_threadpool(login_status)
+        payload["username"] = status.get("username", "")
+        login_manager.drop(session_id)
+    elif code == STATUS_EXPIRED:
+        login_manager.drop(session_id)
+
+    return JSONResponse(payload)
+
+
+async def api_login_status(request):
+    """查询当前登录状态。"""
+    status = await run_in_threadpool(login_status)
+    return JSONResponse(status)
+
+
+async def api_login_logout(request):
+    """清除本地登录态。"""
+    removed = await run_in_threadpool(logout)
+    return JSONResponse({"ok": True, "removed": removed})
 
 
 async def api_library(request):
@@ -170,12 +251,17 @@ def create_app() -> Starlette:
         Route("/u/{name}", page_uploader),
         Route("/v/{bvid}", page_video),
         Route("/download", page_download),
+        Route("/login", page_login),
         Route("/api/library", api_library),
         Route("/api/uploaders/{name}", api_uploader),
         Route("/api/videos/{bvid}", api_video),
         Route("/api/download", api_download_start, methods=["POST"]),
         Route("/api/downloads", api_downloads),
         Route("/api/download/{task_id}", api_download_status),
+        Route("/api/login/qrcode", api_login_qrcode),
+        Route("/api/login/poll", api_login_poll),
+        Route("/api/login/status", api_login_status),
+        Route("/api/login/logout", api_login_logout, methods=["POST"]),
         Route("/media/video/{bvid}", media_video),
         Route("/media/cover/{bvid}", media_cover),
         Mount("/static", StaticFiles(directory=STATIC_DIR), name="static"),

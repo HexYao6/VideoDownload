@@ -314,3 +314,24 @@ button.primary:hover:not(:disabled) { filter: brightness(1.1); }
 
 a.btn-link { color: var(--accent); }
 a.btn-link:hover { text-decoration: underline; }
+
+/* ---------- 扫码登录 ---------- */
+.login-panel { max-width: 560px; }
+.login-status {
+  display: flex; align-items: center; gap: 9px;
+  font-size: 14px; margin-bottom: 18px; flex-wrap: wrap;
+}
+.qr-wrap { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.qr-box {
+  background: #fff;
+  padding: 14px;
+  border-radius: var(--radius);
+  line-height: 0;
+  min-width: 220px;
+  min-height: 220px;
+  display: flex; align-items: center; justify-content: center;
+}
+.qr-box svg { width: 100%; height: auto; max-width: 260px; display: block; }
+.qr-tip { color: var(--muted); font-size: 13px; text-align: center; }
+.qr-tip.err { color: var(--err); }
+button.ghost.small { padding: 4px 11px; font-size: 13px; }

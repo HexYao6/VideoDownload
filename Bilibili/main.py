@@ -41,8 +41,8 @@ IMAGE_EXTS = ("jpg", "jpeg", "png", "webp", "gif", "bmp")
 # 下载/更新时间格式
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 
-# Cookie 文件路径（用于解锁大会员画质）
-COOKIE_FILE_PATH = r"cookies.txt"
+# Cookie 文件路径（用于解锁大会员画质），由 config.json 的 cookie.file 决定
+COOKIE_FILE_PATH = str(appconfig.cookie_file())
 
 # 请求 User-Agent
 # B 站风控会针对 yt-dlp 默认 UA（Firefox）挂起连接不放包，表现为读取超时，

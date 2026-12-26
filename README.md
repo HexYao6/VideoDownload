@@ -84,6 +84,21 @@ uv run python -m webui --port 8080
 | up 主详情 | `/u/<up主名>` | 该 up 主下的视频列表（封面 + 名称 + 简介 + 清晰度） |
 | 播放页 | `/v/<BV号>` | 在线播放，显示标题、时长、清晰度与简介 |
 | 下载 | `/download` | 输入 BV 号即可下载，进度条实时显示，可多条并行 |
+| 登录 | `/login` | 扫码登录 B 站，解锁大会员画质 |
+
+### 扫码登录
+
+打开 `/login` 页面，用 B 站手机客户端扫描二维码并在手机上确认，登录成功后
+登录态会保存到 `config.json` 里 `cookie.file` 指定的文件（默认项目根目录的
+`cookies.txt`，Netscape 格式，权限 600）。
+
+之后所有下载都会自动带上登录态，可以下载 1080P60、4K 等大会员画质。
+
+- 二维码过期会自动刷新，也可以点「刷新二维码」手动换一张；
+- 页面顶部会显示当前登录用户名，点「退出登录」即可清除本地登录态；
+- `cookies.txt` 已在 `.gitignore` 中忽略，不会误提交登录凭证。
+
+手动放置 `cookies.txt`（从浏览器导出）同样有效，不一定要用扫码。
 
 下载页支持：
 
@@ -135,7 +150,7 @@ uv run python -m webui.backfill --force   # 强制重新抓取
 
 | 方式 | 说明 |
 | --- | --- |
-| `cookies.txt` | 将 Netscape 格式的 cookies 文件放在项目根目录，默认自动读取 |
+| `cookies.txt` | Netscape 格式的 cookies 文件，默认读 `config.json` 的 `cookie.file`；可以用 WebUI 的扫码登录自动生成 |
 | 浏览器 Cookie | 传入元组，如 `("chrome",)`、`("edge", "Default", None, None)`，直接从已登录浏览器读取 |
 
 ```python

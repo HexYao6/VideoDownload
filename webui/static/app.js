@@ -835,7 +835,7 @@ function trashRow(it) {
 
 function platformRowHtml(pl) {
   return `
-    <div class="platform-row-line">
+    <div class="platform-row platform-row-line">
       <input type="text" data-pf="id" placeholder="id" value="${esc(pl.id || '')}">
       <input type="text" data-pf="name" placeholder="显示名" value="${esc(pl.name || '')}">
       <input type="text" data-pf="color" placeholder="#颜色" value="${esc(pl.color || '')}">
@@ -907,10 +907,10 @@ async function renderSettings() {
   const statusBox = document.getElementById('settings-status');
   document.getElementById('platform-add')?.addEventListener('click', () => {
     const rows = document.getElementById('platform-rows');
-    const div = document.createElement('div');
-    div.className = 'platform-row';
-    div.innerHTML = platformRowHtml({ id: '', name: '', color: '', enabled: true });
-    rows.appendChild(div);
+    const holder = document.createElement('div');
+    holder.innerHTML = platformRowHtml({ id: '', name: '', color: '', enabled: true });
+    const row = holder.firstElementChild || holder;
+    rows.appendChild(row);
   });
 
   form.addEventListener('submit', async (event) => {
@@ -920,6 +920,8 @@ async function renderSettings() {
       const [section, key] = el.name.split('.');
       if (!config[section]) config[section] = {};
       config[section][key] = el.value;
+    }
+
     // 平台分类单独收集（每行：id / 显示名 / 颜色 / 是否启用）
     const platforms = [];
     for (const row of form.querySelectorAll('.platform-row')) {
@@ -933,7 +935,6 @@ async function renderSettings() {
       });
     }
     config.platforms = { list: platforms };
-    }
     const button = document.getElementById('settings-save');
     if (button) button.disabled = true;
     try {

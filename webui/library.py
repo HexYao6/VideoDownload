@@ -37,6 +37,7 @@ class VideoItem:
     resolution: str = ""
     codec: str = ""
     fps: float | None = None
+    source_status: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -52,6 +53,7 @@ class VideoItem:
             "resolution": self.resolution,
             "codec": self.codec,
             "fps": self.fps,
+            "sourceStatus": self.source_status,
         }
 
 
@@ -159,6 +161,7 @@ def _build_video(folder: Path, bvid: str, record: dict) -> VideoItem:
         resolution=(record.get("视频分辨率") or "").strip(),
         codec=(record.get("视频编码") or "").strip(),
         fps=_normalize_fps(record.get("视频帧率")),
+        source_status=(record.get("原视频状态") or "").strip(),
     )
 
 

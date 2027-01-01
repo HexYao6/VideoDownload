@@ -18,6 +18,7 @@ from Bilibili.main import (
     _normalize_codec,
     _normalize_duration,
     _normalize_fps,
+    _probe_video,
     _quality_label,
     fetch_video_info,
 )
@@ -104,8 +105,75 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="回填 videos.json 中缺失的视频简介与时长")
     parser.add_argument("--dir", default=None, help="下载目录（默认使用项目内的 downloads）")
     parser.add_argument("--force", action="store_true", help="强制重新抓取全部元数据")
+    parser.add_argument(
+        "--probe-local",
+        action="store_true",
+        help="用 ffprobe 重新检测本地视频文件，修正 videos.json 中与实际文件不一致的清晰度信息",
+    )
     args = parser.parse_args()
+    if args.probe_local:
+        probe_local(args.dir)
+        return
     backfill(args.dir, force=args.force)
+
+
+def probe_local(download_dir: str | Path | None = None) -> int:
+    """用 ffprobe 检测本地视频文件，修正 videos.json 中与实际文件不一致的清晰度字段。
+
+    早期版本在“文件已存在、下载被跳过”时会把记录写成新选择的清晰度，
+    与实际文件不符，可用本方法按真实文件修正。
+    """
+    root = Path(download_dir or DOWNLOAD_DIR_PATH)
+    if not root.is_dir():
+        print(f"下载目录不存在: {root}")
+        return 0
+
+    fixed = 0
+    for folder in sorted(root.iterdir()):
+        if not folder.is_dir() or folder.name.startswith("."):
+            continue
+        videos_path = folder / VIDEO_INFO_FILE_NAME
+        records = _read_json(videos_path)
+        if not records:
+            continue
+        changed = False
+        for bvid, record in list(records.items()):
+            if not isinstance(record, dict):
+                continue
+            video_file = folder / f"{bvid}.mp4"
+            if not video_file.is_file():
+                candidates = [
+                    p for p in folder.glob(f"{bvid}.*")
+                    if p.suffix.lower() in (".mp4", ".mkv", ".webm", ".flv", ".mov", ".m4v", ".ts")
+                ]
+                if not candidates:
+                    continue
+                video_file = candidates[0]
+
+            probe = _probe_video(video_file)
+            if not probe:
+                continue
+            new = {
+                "视频清晰度": _quality_label(probe["height"], probe["fps"]),
+                "视频分辨率": f"{probe['width']}x{probe['height']}",
+                "视频编码": probe["codec"],
+                "视频帧率": probe["fps"],
+            }
+            for key, value in new.items():
+                if value in (None, ""):
+                    continue
+                if record.get(key) != value:
+                    record[key] = value
+                    changed = True
+        if changed:
+            videos_path.write_text(
+                json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            fixed += 1
+            print(f"  ✓ 已修正 {videos_path}")
+
+    print(f"共检查修正 {fixed} 个 up主目录")
+    return fixed
 
 
 if __name__ == "__main__":

@@ -206,6 +206,8 @@ class TaskManager:
         bvid: str,
         format_id: str | None = None,
         quality_label: str = "",
+        title: str = "",
+        uploader: str = "",
     ) -> DownloadTask:
         """登记一个下载任务并排队执行。"""
         self._prune()
@@ -215,6 +217,8 @@ class TaskManager:
             status="pending",
             format_id=format_id,
             quality=quality_label,
+            title=title,
+            uploader=uploader,
         )
         with self._lock:
             self._tasks[task.task_id] = task
@@ -237,4 +241,17 @@ async def run_task(task: DownloadTask, semaphore: asyncio.Semaphore) -> None:
             task.phase = "已完成"
             task.percent = 100.0
         finally:
+            # 标题兜底：进度回调可能没触发（例如下载被跳过），从下载库按 BV 补
+            if not task.title:
+                try:
+                    from webui.library import find_video
+
+                    found = await find_video(task.bvid)
+                    if found:
+                        uploader, video = found
+                        task.title = video.title
+                        task.uploader = task.uploader or uploader.name
+                        task.quality = task.quality or video.quality
+                except Exception:
+                    pass
             task.finished_at = time.time()

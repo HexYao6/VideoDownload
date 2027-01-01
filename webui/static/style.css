@@ -178,6 +178,11 @@ button.ghost:hover { color: var(--text); border-color: var(--accent); }
   white-space: nowrap;
 }
 .video-meta .badge { font-size: 12px; padding: 2px 9px; }
+.badge.warn {
+  background: rgba(255, 107, 107, .12);
+  color: var(--err);
+  border-color: rgba(255, 107, 107, .4);
+}
 
 /* up主卡片 */
 .up-card .card-body { padding: 14px; }

@@ -21,6 +21,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 import appconfig
+from Bilibili.main import SourceUnavailableError, mark_source_unavailable
 from webui import formats as formats_mod
 from webui import trash
 from webui.auth import TokenAuthMiddleware
@@ -232,11 +233,14 @@ async def api_download_start(request):
     except (json.JSONDecodeError, ValueError):
         return JSONResponse({"error": "请求体不是合法 JSON"}, status_code=400)
 
-    entries: list[tuple[str, str | None, str]] = []
+    entries: list[tuple[str, str | None, str, str, str]] = []
     invalid: list[str] = []
     seen: set[str] = set()
 
-    def add_entry(source: str, format_id: str | None, quality: str) -> None:
+    def add_entry(
+        source: str, format_id: str | None, quality: str,
+        title: str = "", uploader: str = "",
+    ) -> None:
         if not source:
             return
         found = extract_bvids(source)
@@ -247,7 +251,7 @@ async def api_download_start(request):
         if bvid in seen:
             return
         seen.add(bvid)
-        entries.append((bvid, format_id, quality))
+        entries.append((bvid, format_id, quality, title, uploader))
 
     raw_items = payload.get("items") if isinstance(payload, dict) else None
     if isinstance(raw_items, list) and raw_items:
@@ -256,13 +260,17 @@ async def api_download_start(request):
                 source = str(entry.get("bvid") or entry.get("text") or entry.get("url") or "").strip()
                 format_id = str(entry.get("formatId") or entry.get("format_id") or "").strip() or None
                 quality = str(entry.get("quality") or "").strip()[:40]
+                title = str(entry.get("title") or "").strip()[:200]
+                uploader = str(entry.get("uploader") or "").strip()[:100]
             else:
                 source = str(entry or "").strip()
                 format_id = None
                 quality = ""
+                title = ""
+                uploader = ""
             if format_id is not None and not _FORMAT_ID_RE.fullmatch(format_id):
                 return JSONResponse({"error": f"无效的清晰度格式 ID：{format_id}"}, status_code=400)
-            add_entry(source, format_id, quality)
+            add_entry(source, format_id, quality, title, uploader)
     else:
         # 兼容旧写法：{"bvid": ...} 或 {"bvids": [...]}
         raw = payload.get("bvids") if isinstance(payload, dict) else None
@@ -283,8 +291,11 @@ async def api_download_start(request):
 
     semaphore = manager._get_semaphore()
     tasks = []
-    for bvid, format_id, quality in entries:
-        task = manager.start(bvid, format_id=format_id, quality_label=quality)
+    for bvid, format_id, quality, title, uploader in entries:
+        task = manager.start(
+            bvid, format_id=format_id, quality_label=quality,
+            title=title, uploader=uploader,
+        )
         asyncio.create_task(run_task(task, semaphore))
         tasks.append(task)
 
@@ -330,6 +341,18 @@ async def api_formats(request):
     force = request.query_params.get("force") in ("1", "true", "yes")
     try:
         data = await run_in_threadpool(formats_mod.query_formats, bvid, force)
+    except SourceUnavailableError as exc:
+        # 按需检测到原视频已失效：给本地库打标，并让前端直接提示
+        await run_in_threadpool(mark_source_unavailable, bvid, exc.kind, str(exc))
+        return JSONResponse(
+            {
+                "bvid": bvid,
+                "error": str(exc),
+                "sourceUnavailable": True,
+                "kind": exc.kind,
+            },
+            status_code=200,
+        )
     except Exception as exc:
         return JSONResponse({"error": f"查询清晰度失败：{exc}"}, status_code=502)
     return JSONResponse(data)

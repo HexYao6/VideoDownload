@@ -55,6 +55,13 @@ function qualityBadge(v) {
   return `<span class="badge" title="${esc(tip)}">${esc(label)}</span>`;
 }
 
+/* 原视频状态徽章：仅当检测到原视频已失效时显示 */
+function sourceBadge(v) {
+  if (!v.sourceStatus || v.sourceStatus === '正常') return '';
+  const label = v.sourceStatus === '需登录' ? '原视频需登录' : '原视频已删除';
+  return `<span class="badge warn" title="B 站上的原视频已失效，本地文件仍可播放">${esc(label)}</span>`;
+}
+
 function clearPoll() {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
 }
@@ -149,6 +156,7 @@ function videoCard(v) {
           ${v.description ? `<div class="card-desc">${esc(v.description)}</div>` : ''}
           <div class="card-meta">
             ${qualityBadge(v)}
+            ${sourceBadge(v)}
             ${v.updatedAt ? `<span class="meta-time">${esc(v.updatedAt)}</span>` : ''}
             ${v.hasVideo ? '' : ' <span style="color:var(--err)">（无视频文件）</span>'}
           </div>
@@ -191,6 +199,7 @@ async function renderVideo(bvid) {
     <h2 class="video-title">${esc(data.title)}</h2>
     <div class="video-meta">
       ${qualityBadge(data)}
+      ${sourceBadge(data)}
       ${esc(data.bvid)}${dur ? ' · ' + dur : ''}${data.updatedAt ? ' · ' + esc(data.updatedAt) : ''}
     </div>
     <div class="video-desc">
@@ -202,6 +211,7 @@ async function renderVideo(bvid) {
 /* ---------------- 视图：下载页 ---------------- */
 
 let pendingItems = [];
+let libraryMeta = {};
 
 function setDownloadStatus(text, isError) {
   const box = document.getElementById('download-status');
@@ -320,8 +330,10 @@ function addPending(bvids) {
   let added = false;
   for (const bvid of bvids || []) {
     if (!bvid || pendingItems.some((it) => it.bvid === bvid)) continue;
+    const meta = libraryMeta[bvid];
     pendingItems.push({
-      bvid, formatId: '', quality: '', title: '', uploader: '',
+      bvid, formatId: '', quality: '',
+      title: meta?.title || '', uploader: meta?.uploader || '',
       formats: null, loading: false, error: '',
     });
     added = true;
@@ -336,15 +348,30 @@ function addPending(bvids) {
 async function loadFormats(item) {
   item.loading = true;
   item.error = '';
+  item.sourceUnavailable = false;
   renderPending();
   try {
     const data = await api(`/api/formats/${encodeURIComponent(item.bvid)}`);
+    if (data.sourceUnavailable) {
+      item.sourceUnavailable = true;
+      item.error = data.error || '原视频已在 B 站失效（可能已被删除）';
+      item.formats = null;
+      const meta = libraryMeta[item.bvid];
+      if (!item.title && meta) item.title = meta.title || '';
+      if (!item.uploader && meta) item.uploader = meta.uploader || '';
+      item.loading = false;
+      renderPending();
+      return;
+    }
     item.formats = data.formats || [];
     item.title = data.title || '';
     item.uploader = data.uploader || '';
   } catch (err) {
     item.error = err.message;
     item.formats = null;
+    const meta = libraryMeta[item.bvid];
+    if (!item.title && meta) item.title = meta.title || '';
+    if (!item.uploader && meta) item.uploader = meta.uploader || '';
   }
   item.loading = false;
   renderPending();
@@ -398,20 +425,33 @@ async function handleSubmitDownloads() {
     setDownloadStatus('请先解析并添加视频', true);
     return;
   }
-  const items = pendingItems.map((it) => ({
+  const unavailable = pendingItems.filter((it) => it.sourceUnavailable);
+  const usable = pendingItems.filter((it) => !it.sourceUnavailable);
+  if (!usable.length) {
+    setDownloadStatus('待下载列表里的视频都已在 B 站失效，无法下载', true);
+    return;
+  }
+  const items = usable.map((it) => ({
     bvid: it.bvid,
     formatId: it.formatId || '',
     quality: it.quality || '',
+    title: it.title || '',
+    uploader: it.uploader || '',
   }));
   if (button) button.disabled = true;
-  setDownloadStatus(`正在提交 ${items.length} 个下载任务…`, false);
+  setDownloadStatus(
+    unavailable.length
+      ? `正在提交 ${items.length} 个下载任务（已跳过 ${unavailable.length} 个失效视频）…`
+      : `正在提交 ${items.length} 个下载任务…`,
+    unavailable.length > 0,
+  );
   try {
     const result = await api('/api/download', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ items }),
     });
-    pendingItems = [];
+    pendingItems = unavailable;
     renderPending();
     const invalid = result.invalid || [];
     setDownloadStatus(
@@ -434,12 +474,14 @@ async function loadPickerOptions() {
   try {
     const data = await api('/api/library');
     const groups = data.uploaders || [];
+    libraryMeta = {};
     let html = '<option value="">— 从已有视频库中选择 —</option>';
     for (const u of groups) {
       const videos = u.videos || [];
       if (!videos.length) continue;
       html += `<optgroup label="${esc(u.name)}">`;
       for (const v of videos) {
+        libraryMeta[v.bvid] = { title: v.title || '', uploader: u.name || '' };
         const tag = v.quality ? ` · ${v.quality}` : '';
         html += `<option value="${esc(v.bvid)}">${esc(v.title.slice(0, 40))}${esc(tag)}</option>`;
       }

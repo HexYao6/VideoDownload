@@ -23,8 +23,9 @@ from yt_dlp.utils import sanitize_filename
 import appconfig
 
 # ==================== 可配置变量 ====================
-# 视频下载保存地址（目录），由 config.json 的 download.dir 决定
-DOWNLOAD_DIR_PATH = str(appconfig.download_dir())
+# 视频下载保存地址（目录）：config.json 的 download.dir 下的 bilibili 平台目录
+PLATFORM_ID = "bilibili"
+DOWNLOAD_DIR_PATH = str(appconfig.platform_dir(PLATFORM_ID))
 
 # B 站视频 URL 前缀，最终 URL 形如 https://www.bilibili.com/video/BVxxxxxxxxx
 BILIBILI_URL_PREFIX = "https://www.bilibili.com/video/"
@@ -195,12 +196,69 @@ def _update_up_info(up_path: Path, uploader: str, uploader_id: str, bvid: str) -
 
     up_info["up主名称"] = uploader
     up_info["up主uid"] = uploader_id
+    up_info["平台"] = PLATFORM_ID
     up_info["视频BV号列表"] = sorted(bvs)
 
     up_path.write_text(
         json.dumps(up_info, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     return up_info
+
+
+def fetch_uploader_avatar(uid: str) -> bytes | None:
+    """从 B 站 card 接口取 up 主头像图片的二进制内容；失败返回 None。"""
+    if not uid:
+        return None
+    try:
+        resp = requests.get(
+            "https://api.bilibili.com/x/web-interface/card",
+            params={"mid": uid},
+            impersonate=IMPERSONATE_NAME,
+            headers={"Referer": "https://www.bilibili.com/"},
+            timeout=SOCKET_TIMEOUT,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        card = ((payload.get("data") or {}).get("card") or {})
+        face = str(card.get("face") or "").strip()
+        if not face:
+            return None
+        img = requests.get(
+            face,
+            impersonate=IMPERSONATE_NAME,
+            headers={"Referer": "https://www.bilibili.com/"},
+            timeout=SOCKET_TIMEOUT,
+        )
+        img.raise_for_status()
+        content = img.content
+        return content if content else None
+    except Exception:
+        return None
+
+
+def ensure_uploader_avatar(uploader_dir: Path, uid: str, force: bool = False) -> bool:
+    """确保 up 主头像已缓存到本地 avatar.jpg；返回是否成功拿到头像。"""
+    if not uid:
+        return False
+    avatar_path = uploader_dir / "avatar.jpg"
+    if avatar_path.is_file() and avatar_path.stat().st_size > 0 and not force:
+        # 超过 7 天才刷新
+        if time.time() - avatar_path.stat().st_mtime < 7 * 86400:
+            return True
+    data = fetch_uploader_avatar(uid)
+    if not data:
+        return avatar_path.is_file()
+    avatar_path.write_bytes(data)
+    up_path = uploader_dir / UP_INFO_FILE_NAME
+    up_info = _load_json(up_path, {})
+    if isinstance(up_info, dict):
+        up_info["up主头像"] = avatar_path.name
+        up_info["头像更新时间"] = datetime.now().strftime(TIME_FORMAT)
+        up_info.setdefault("平台", PLATFORM_ID)
+        up_path.write_text(
+            json.dumps(up_info, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    return True
 
 
 def _apply_cookie_opts(ydl_opts: dict, cookie) -> None:
@@ -504,10 +562,8 @@ def _mark_source_status(root: Path, bvid: str, status: str, detail: str = "") ->
     label = {"deleted": "已删除", "login": "需登录"}.get(status, status)
     if not root.is_dir():
         return
-    for folder in root.iterdir():
-        if not folder.is_dir() or folder.name.startswith("."):
-            continue
-        videos_path = folder / VIDEO_INFO_FILE_NAME
+    # 兼容两种结构：旧结构 downloads/<up主>/ 与新的 downloads/<平台>/<up主>/
+    for videos_path in root.rglob(VIDEO_INFO_FILE_NAME):
         records = _load_json(videos_path, None)
         if not isinstance(records, dict) or bvid not in records:
             continue
@@ -530,7 +586,13 @@ def mark_source_unavailable(
 ) -> None:
     """对外暴露的失效标记入口（例如清晰度查询时发现原视频已失效）。"""
     root = Path(download_dir) if download_dir else appconfig.download_dir()
-    _mark_source_status(root, bvid, kind, detail)
+    if download_dir is None:
+        # 先找各平台目录，再兜底旧结构根目录
+        for p in appconfig.platforms():
+            _mark_source_status(appconfig.platform_dir(p["id"]), bvid, kind, detail)
+        _mark_source_status(root, bvid, kind, detail)
+    else:
+        _mark_source_status(root, bvid, kind, detail)
 
 
 def _build_ydl_opts(
@@ -613,7 +675,7 @@ def download_bilibili_video(
         raise ValueError(f"无效的 B 站 BV 号: {bvid}")
 
     if download_dir is None:
-        download_dir = appconfig.download_dir()
+        download_dir = appconfig.platform_dir(PLATFORM_ID)
 
     # 格式选择器只允许安全的 format_id 字符，防止拼接 yt-dlp 格式串时注入
     format_selector = None
@@ -728,6 +790,7 @@ def download_bilibili_video(
         }
         records = _merge_video_records(videos_path, bvid, video_record)
         _update_up_info(up_path, uploader, uploader_id, bvid)
+        ensure_uploader_avatar(uploader_dir, uploader_id)
     except BaseException:
         _restore_json()
         stash.rollback()

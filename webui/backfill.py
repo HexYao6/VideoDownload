@@ -13,15 +13,17 @@ import argparse
 import json
 from pathlib import Path
 
+import appconfig
 from Bilibili.main import (
-    DOWNLOAD_DIR_PATH,
     _normalize_codec,
     _normalize_duration,
     _normalize_fps,
     _probe_video,
     _quality_label,
+    ensure_uploader_avatar,
     fetch_video_info,
 )
+from webui.library import iter_up_folders
 
 VIDEO_INFO_FILE_NAME = "videos.json"
 # 这些字段都补齐后视为最新，无需重复请求接口
@@ -40,13 +42,14 @@ def _read_json(path: Path) -> dict:
 
 def backfill(download_dir: str | Path | None = None, force: bool = False) -> int:
     """回填所有 up 主目录下缺失的元数据，返回更新的视频数量。"""
-    root = Path(download_dir or DOWNLOAD_DIR_PATH)
-    if not root.is_dir():
+    if not appconfig.download_dir().is_dir():
+        print(f"下载目录不存在: {appconfig.download_dir()}")
+        return 0
         print(f"下载目录不存在: {root}")
         return 0
 
     updated = 0
-    for folder in sorted(root.iterdir()):
+    for _platform, folder in iter_up_folders(download_dir):
         if not folder.is_dir():
             continue
         videos_path = folder / VIDEO_INFO_FILE_NAME
@@ -110,9 +113,17 @@ def main() -> None:
         action="store_true",
         help="用 ffprobe 重新检测本地视频文件，修正 videos.json 中与实际文件不一致的清晰度信息",
     )
+    parser.add_argument(
+        "--avatars",
+        action="store_true",
+        help="为已有 up 主下载头像（缓存为各目录下的 avatar.jpg）",
+    )
     args = parser.parse_args()
     if args.probe_local:
         probe_local(args.dir)
+        return
+    if args.avatars:
+        backfill_avatars(args.dir)
         return
     backfill(args.dir, force=args.force)
 
@@ -123,15 +134,15 @@ def probe_local(download_dir: str | Path | None = None) -> int:
     早期版本在“文件已存在、下载被跳过”时会把记录写成新选择的清晰度，
     与实际文件不符，可用本方法按真实文件修正。
     """
-    root = Path(download_dir or DOWNLOAD_DIR_PATH)
-    if not root.is_dir():
+    if not appconfig.download_dir().is_dir():
+        print(f"下载目录不存在: {appconfig.download_dir()}")
+        return 0
         print(f"下载目录不存在: {root}")
         return 0
 
     fixed = 0
-    for folder in sorted(root.iterdir()):
-        if not folder.is_dir() or folder.name.startswith("."):
-            continue
+    for _platform, folder in iter_up_folders(download_dir):
+        continue
         videos_path = folder / VIDEO_INFO_FILE_NAME
         records = _read_json(videos_path)
         if not records:
@@ -174,6 +185,28 @@ def probe_local(download_dir: str | Path | None = None) -> int:
 
     print(f"共检查修正 {fixed} 个 up主目录")
     return fixed
+
+
+
+
+def backfill_avatars(download_dir: str | Path | None = None) -> int:
+    """为所有已有 up 主抓取头像（B站 card 接口）。"""
+    count = 0
+    for platform, folder in iter_up_folders(download_dir):
+        if platform != "bilibili":
+            continue
+        up_info = _read_json(folder / "up.json")
+        uid = str(up_info.get("up主uid") or "").strip()
+        if not uid:
+            continue
+        name = up_info.get("up主名称") or folder.name
+        if ensure_uploader_avatar(folder, uid):
+            print(f"  ✓ {name} 头像已就绪")
+            count += 1
+        else:
+            print(f"  ✗ {name} 头像获取失败")
+    print(f"共处理 {count} 个 up 主头像")
+    return count
 
 
 if __name__ == "__main__":

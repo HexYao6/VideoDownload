@@ -15,6 +15,13 @@
   },
   "trash": {
     "dir": "trash",
-    "retention_days": 0
+    "retention_days": 7
+  },
+  "platforms": {
+    "list": [
+      { "id": "bilibili", "name": "B站", "color": "#fb7299", "enabled": true },
+      { "id": "douyin", "name": "抖音", "color": "#161823", "enabled": true },
+      { "id": "youtube", "name": "YouTube", "color": "#ff0000", "enabled": true }
+    ]
   }
 }

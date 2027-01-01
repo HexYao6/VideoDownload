@@ -33,7 +33,14 @@ mkdir -p tools/ffmpeg && cp /path/to/ffmpeg /path/to/ffprobe tools/ffmpeg/
   "download": { "dir": "downloads" },
   "cookie":   { "file": "cookies.txt" },
   "server":   { "host": "0.0.0.0", "port": 8000 },
-  "trash":    { "dir": "trash", "retention_days": 0 }
+  "trash":    { "dir": "trash", "retention_days": 0 },
+  "platforms": {
+    "list": [
+      { "id": "bilibili", "name": "B站", "color": "#fb7299", "enabled": true },
+      { "id": "douyin", "name": "抖音", "color": "#161823", "enabled": true },
+      { "id": "youtube", "name": "YouTube", "color": "#ff0000", "enabled": true }
+    ]
+  }
 }
 ```
 
@@ -46,6 +53,7 @@ mkdir -p tools/ffmpeg && cp /path/to/ffmpeg /path/to/ffprobe tools/ffmpeg/
 | `server.host` / `server.port` | WebUI 监听地址与端口 |
 | `trash.dir` | 回收站目录 |
 | `trash.retention_days` | 回收站自动清理保留天数；`0` 表示关闭（只手动清理） |
+| `platforms.list` | 视频库的平台大类；`enabled=false` 的页签置灰，`id` 用作目录名 |
 
 所有路径都相对项目根目录解析。环境变量可以覆盖配置：
 `VIDEODOWNLOAD_FFMPEG_PATH`、`VIDEODOWNLOAD_FFMPEG_DIR`、`VIDEODOWNLOAD_DOWNLOAD_DIR`、
@@ -87,8 +95,8 @@ uv run python -m webui --port 8080
 
 | 页面 | 路径 | 说明 |
 | --- | --- | --- |
-| 视频库 | `/` | 按 up 主分组展示所有已下载内容 |
-| up 主详情 | `/u/<up主名>` | 该 up 主下的视频列表（封面 + 名称 + 简介 + 清晰度） |
+| 视频库 | `/`、`/p/<平台>` | 先按平台分类，再按 up 主分组展示已下载内容 |
+| up 主详情 | `/p/<平台>/u/<up主名>` | 该 up 主下的视频列表（封面 + 名称 + 简介 + 清晰度） |
 | 播放页 | `/v/<BV号>` | 在线播放，显示标题、时长、清晰度与简介 |
 | 下载 | `/download` | 输入 BV 号或视频链接，解析后逐个选择清晰度再下载，进度条实时显示，可多条并行 |
 | 登录 | `/login` | 扫码登录 B 站，解锁大会员画质 |
@@ -136,6 +144,25 @@ uv run python -m webui --port 8080
 如果标题仍为空，任务结束后会从下载库按 BV 号补齐。
 
 前端是原生 JS + JSON 接口，没有额外的模板引擎依赖。
+
+### 平台分类与头像
+
+- 视频库先按**平台**分类，再按 up 主分组。平台列表写在 `config.json` 的 `platforms.list`，
+  也可以在「设置」页里直接增删改（id / 显示名 / 颜色 / 是否启用）；平台 id 同时用作目录名
+  `downloads/<平台>/`，只能是小写字母、数字、`-` 和 `_`。
+- 目前只有 **B站** 接入了下载与头像抓取，其它平台页签会标注「暂未接入」。
+- **up 主头像**在下载时自动从 B 站抓取并缓存为该 up 主目录下的 `avatar.jpg`，
+  列表页与详情页都会显示；没有头像时回退显示首字母。已有 up 主可以补齐：
+
+  ```bash
+  uv run python -m webui.backfill --avatars
+  ```
+
+- **登录入口在右上角**：登录后显示头像与用户名，下拉菜单里有「设置」和「退出登录」；
+  未登录时右上角显示「登录」按钮。登录用户头像同样缓存到本地 `.cache/`，
+  避免每次打开页面都回源 B 站。
+- 目录结构从 `downloads/<up主>/` 调整为 `downloads/<平台>/<up主>/`；
+  旧目录在服务启动时自动迁移到 `downloads/bilibili/`，无需手工操作。
 
 ### 删除与回收站
 
@@ -217,11 +244,13 @@ B 站有较强的风控，程序已做三层处理：
 
 ```
 downloads/
-└── <up主名称>/
-    ├── BVxxxx.mp4        # 视频
-    ├── BVxxxx.jpg        # 封面
-    ├── up.json           # up 主信息 + 视频 BV 号列表
-    └── videos.json       # 以 BV 号为 key 的视频明细
+└── <平台>/
+    └── <up主名称>/
+        ├── BVxxxx.mp4        # 视频
+        ├── BVxxxx.jpg        # 封面
+        ├── avatar.jpg        # up 主头像（缓存）
+        ├── up.json           # up 主信息 + 视频 BV 号列表 + 平台
+        └── videos.json       # 以 BV 号为 key 的视频明细
 ```
 
 被删除的视频暂存在回收站目录（默认 `trash/`）：

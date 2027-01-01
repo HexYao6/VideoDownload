@@ -26,7 +26,13 @@ from webui import formats as formats_mod
 from webui import trash
 from webui.auth import TokenAuthMiddleware
 from webui.extract import extract_bvids, parse_input
-from webui.library import find_video, load_library
+from webui.library import (
+    find_avatar_file,
+    find_uploader,
+    find_video,
+    load_library,
+    migrate_legacy_layout,
+)
 from webui.login import (
     STATUS_EXPIRED,
     STATUS_SUCCESS,
@@ -47,11 +53,16 @@ manager = TaskManager()
 
 _BVID_RE = re.compile(r"^BV[0-9A-Za-z]{10}$")
 _FORMAT_ID_RE = re.compile(r"^[0-9A-Za-z_.-]{1,32}$")
+# 目前只有 B站接了下载与头像抓取
+IMPLEMENTED_PLATFORMS = {"bilibili"}
 
 
 @asynccontextmanager
 async def lifespan(app):
     """启动时立即清理一次过期回收站，之后每小时清理一次。"""
+    # 兼容旧结构：downloads/<up主>/ → downloads/bilibili/<up主>/
+    await run_in_threadpool(migrate_legacy_layout)
+
     async def cleaner():
         while True:
             try:
@@ -106,6 +117,16 @@ async def page_trash(request):
 
 async def page_settings(request):
     """设置页。"""
+    return _shell()
+
+
+async def page_platform(request):
+    """平台视频库页。"""
+    return _shell()
+
+
+async def page_platform_uploader(request):
+    """平台下的 up 主详情页。"""
     return _shell()
 
 
@@ -176,17 +197,32 @@ async def api_login_logout(request):
 
 async def api_library(request):
     """整个下载库的索引。"""
-    uploaders = await load_library()
+    platform = request.query_params.get("platform") or None
+    uploaders = await load_library(platform=platform)
     return JSONResponse({"uploaders": [u.to_dict() for u in uploaders]})
+
+
+async def api_platforms(request):
+    """平台大类列表（来自 config.json 的 platforms.list）。"""
+    items = []
+    for item in appconfig.platforms():
+        items.append(
+            {
+                **item,
+                "implemented": item.get("id") in IMPLEMENTED_PLATFORMS,
+            }
+        )
+    return JSONResponse({"platforms": items})
 
 
 async def api_uploader(request):
     """单个 up 主的详情。"""
     name = request.path_params["name"]
-    for uploader in await load_library():
-        if uploader.name == name or uploader.uid == name:
-            return JSONResponse(uploader.to_dict())
-    return JSONResponse({"error": "未找到该 up 主"}, status_code=404)
+    platform = request.query_params.get("platform") or None
+    uploader = await find_uploader(name, platform=platform)
+    if uploader is None:
+        return JSONResponse({"error": "未找到该 up 主"}, status_code=404)
+    return JSONResponse(uploader.to_dict())
 
 
 async def api_video(request):
@@ -197,7 +233,12 @@ async def api_video(request):
         return JSONResponse({"error": "未找到该视频"}, status_code=404)
     uploader, video = found
     payload = video.to_dict()
-    payload["uploader"] = {"name": uploader.name, "uid": uploader.uid}
+    payload["uploader"] = {
+        "name": uploader.name,
+        "uid": uploader.uid,
+        "platform": uploader.platform,
+        "hasAvatar": bool(uploader.avatar),
+    }
     return JSONResponse(payload)
 
 
@@ -216,6 +257,24 @@ async def media_cover(request):
     path = await _find_media(bvid, video=False)
     if path is None:
         return JSONResponse({"error": "未找到封面"}, status_code=404)
+    return FileResponse(path, media_type="image/jpeg")
+
+
+async def media_avatar_up(request):
+    """up 主头像（本地缓存的 avatar.jpg）。"""
+    platform = request.path_params["platform"]
+    name = request.path_params["name"]
+    path = await run_in_threadpool(find_avatar_file, platform, name)
+    if path is None:
+        return JSONResponse({"error": "未找到头像"}, status_code=404)
+    return FileResponse(path, media_type="image/jpeg")
+
+
+async def api_login_avatar(request):
+    """当前登录用户的头像（本地缓存）。"""
+    path = appconfig.cache_dir() / "login_avatar.jpg"
+    if not path.is_file():
+        return JSONResponse({"error": "未找到头像"}, status_code=404)
     return FileResponse(path, media_type="image/jpeg")
 
 
@@ -448,6 +507,8 @@ def create_app() -> Starlette:
     """构造 Starlette 应用。"""
     routes = [
         Route("/", page_index),
+        Route("/p/{platform}", page_platform),
+        Route("/p/{platform}/u/{name}", page_platform_uploader),
         Route("/u/{name}", page_uploader),
         Route("/v/{bvid}", page_video),
         Route("/download", page_download),
@@ -455,6 +516,7 @@ def create_app() -> Starlette:
         Route("/trash", page_trash),
         Route("/settings", page_settings),
         Route("/api/library", api_library),
+        Route("/api/platforms", api_platforms),
         Route("/api/uploaders/{name}", api_uploader),
         Route("/api/videos/{bvid}", api_video),
         Route("/api/videos/{bvid}", api_delete_video, methods=["DELETE"]),
@@ -471,9 +533,11 @@ def create_app() -> Starlette:
         Route("/api/login/qrcode", api_login_qrcode),
         Route("/api/login/poll", api_login_poll),
         Route("/api/login/status", api_login_status),
+        Route("/api/login/avatar", api_login_avatar),
         Route("/api/login/logout", api_login_logout, methods=["POST"]),
         Route("/media/video/{bvid}", media_video),
         Route("/media/cover/{bvid}", media_cover),
+        Route("/media/avatar/up/{platform}/{name}", media_avatar_up),
         Route("/media/trash/{trash_id}/cover", media_trash_cover),
         Mount("/static", StaticFiles(directory=STATIC_DIR), name="static"),
     ]

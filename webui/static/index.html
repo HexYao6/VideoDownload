@@ -14,10 +14,13 @@
       <a href="/" data-route="library">视频库</a>
       <a href="/download" data-route="download">下载</a>
       <a href="/trash" data-route="trash">回收站</a>
-      <a href="/login" data-route="login">登录</a>
-      <a href="/settings" data-route="settings">设置</a>
     </nav>
-    <button class="ghost" id="refresh-btn" title="重新扫描下载目录">↻ 刷新</button>
+    <div class="topbar-right">
+      <button class="ghost" id="refresh-btn" title="重新扫描下载目录">↻ 刷新</button>
+      <div class="user-area" id="user-area">
+        <button class="ghost" id="login-btn" type="button">登录</button>
+      </div>
+    </div>
   </header>
 
   <main id="app" class="app">

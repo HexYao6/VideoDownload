@@ -2,6 +2,9 @@
 
 const app = document.getElementById('app');
 let pollTimer = null;
+let platformsCache = [];
+let currentPlatform = '';
+let loginState = { loggedIn: false, username: '', avatar: null };
 
 /* ---------------- 工具 ---------------- */
 
@@ -66,41 +69,145 @@ function clearPoll() {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
 }
 
+/* ---------------- 右上角用户区 ---------------- */
+
+async function refreshUserArea() {
+  const area = document.getElementById('user-area');
+  if (!area) return;
+  try {
+    loginState = await api('/api/login/status');
+  } catch (_) {
+    loginState = { loggedIn: false, username: '', avatar: null };
+  }
+  renderUserArea();
+}
+
+function renderUserArea() {
+  const area = document.getElementById('user-area');
+  if (!area) return;
+  if (!loginState.loggedIn) {
+    area.innerHTML = '<button class="ghost" id="login-btn" type="button">登录</button>';
+    document.getElementById('login-btn')?.addEventListener('click', () => {
+      history.pushState({}, '', '/login');
+      route();
+    });
+    return;
+  }
+
+  const name = loginState.username || '已登录';
+  const initial = esc(upInitial(name));
+  area.innerHTML = `
+    <div class="user-menu">
+      <button class="user-trigger" type="button" id="user-trigger">
+        ${loginState.avatar
+          ? `<img class="user-avatar" src="/api/login/avatar" alt="">`
+          : `<span class="user-avatar fallback">${initial}</span>`}
+        <span class="user-name">${esc(name)}</span>
+        <span class="user-caret">▾</span>
+      </button>
+      <div class="user-dropdown" id="user-dropdown">
+        <a href="/settings">⚙ 设置</a>
+        <button type="button" id="user-logout">↩ 退出登录</button>
+      </div>
+    </div>`;
+
+  const trigger = document.getElementById('user-trigger');
+  const dropdown = document.getElementById('user-dropdown');
+  trigger?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    dropdown?.classList.toggle('open');
+  });
+  document.addEventListener('click', () => dropdown?.classList.remove('open'), { once: true });
+  document.getElementById('user-logout')?.addEventListener('click', async () => {
+    try {
+      await api('/api/login/logout', { method: 'POST' });
+    } catch (_) { /* 忽略退出失败 */ }
+    refreshUserArea();
+  });
+}
+
+/* ---------------- 平台页签 ---------------- */
+
+async function loadPlatforms() {
+  if (platformsCache.length) return platformsCache;
+  try {
+    const data = await api('/api/platforms');
+    platformsCache = data.platforms || [];
+  } catch (_) {
+    platformsCache = [];
+  }
+  return platformsCache;
+}
+
+function platformTabs(active) {
+  if (!platformsCache.length) return '';
+  return `
+    <div class="platform-tabs">
+      ${platformsCache.map((p) => {
+        const cls = p.id === active ? 'active' : '';
+        const dis = p.enabled === false ? ' disabled' : '';
+        const tip = p.implemented ? '' : '（暂未接入）';
+        const style = p.color ? ` style="--tab-color:${esc(p.color)}"` : '';
+        return `<a class="platform-tab ${cls}${dis}" href="/p/${encodeURIComponent(p.id)}"${style}>${esc(p.name)}${tip}</a>`;
+      }).join('')}
+    </div>`;
+}
+
 /* ---------------- 视图：up主列表（一级页面） ---------------- */
 
-async function renderLibrary() {
+function upAvatarHtml(uploader, platform) {
+  const plat = uploader.platform || platform || '';
+  const name = uploader.name || '';
+  const initial = esc(upInitial(name));
+  if (uploader.hasAvatar) {
+    const url = `/media/avatar/up/${encodeURIComponent(plat)}/${encodeURIComponent(name)}`;
+    return `<img class="up-avatar up-avatar-img" src="${url}" alt="" loading="lazy"
+                   onerror="this.outerHTML='<div class=\'up-avatar\'>${initial}</div>'">`;
+  }
+  return `<div class="up-avatar">${initial}</div>`;
+}
+
+async function renderLibrary(platform) {
+  const list = await loadPlatforms();
+  const active = platform || (list.find((p) => p.enabled !== false) || list[0] || {}).id || '';
+  currentPlatform = active;
+  const tabs = platformTabs(active);
+
   app.innerHTML = '<div class="loading">加载中…</div>';
   let data;
   try {
-    data = await api('/api/library');
+    data = await api(`/api/library?platform=${encodeURIComponent(active)}`);
   } catch (err) {
-    app.innerHTML = `<div class="empty"><div class="big">⚠️</div>加载失败：${esc(err.message)}</div>`;
+    app.innerHTML = `${tabs}<div class="empty"><div class="big">⚠️</div>加载失败：${esc(err.message)}</div>`;
     return;
   }
 
   const uploaders = data.uploaders || [];
   if (!uploaders.length) {
     app.innerHTML = `
+      ${tabs}
       <div class="empty">
         <div class="big">🎬</div>
-        <p>下载库里还没有视频。</p>
+        <p>该平台还没有视频。</p>
         <p><a class="btn-link" href="/download">去下载一个 →</a></p>
       </div>`;
     return;
   }
 
   const total = uploaders.reduce((sum, u) => sum + u.videoCount, 0);
+  const title = (list.find((p) => p.id === active) || {}).name || '视频库';
   app.innerHTML = `
+    ${tabs}
     <div class="page-head">
-      <h1>视频库</h1>
+      <h1>${esc(title)}</h1>
       <span class="sub">${uploaders.length} 位 up 主 · ${total} 个视频</span>
     </div>
     <div class="grid">
       ${uploaders.map((u) => `
-        <a class="card up-card" href="/u/${encodeURIComponent(u.name)}">
+        <a class="card up-card" href="/p/${encodeURIComponent(u.platform || active)}/u/${encodeURIComponent(u.name)}">
           <div class="card-body">
             <div class="up-head">
-              <div class="up-avatar">${esc(upInitial(u.name))}</div>
+              ${upAvatarHtml(u, active)}
               <div>
                 <div class="up-name">${esc(u.name)}</div>
                 <div class="up-count">${u.videoCount} 个视频</div>
@@ -113,11 +220,14 @@ async function renderLibrary() {
 
 /* ---------------- 视图：up主详情（视频列表） ---------------- */
 
-async function renderUploader(name) {
+async function renderUploader(name, platform) {
+  await loadPlatforms();
+  const plat = platform || currentPlatform;
   app.innerHTML = '<div class="loading">加载中…</div>';
   let data;
   try {
-    data = await api(`/api/uploaders/${encodeURIComponent(name)}`);
+    const qs = plat ? `?platform=${encodeURIComponent(plat)}` : '';
+    data = await api(`/api/uploaders/${encodeURIComponent(name)}${qs}`);
   } catch (err) {
     app.innerHTML = `
       <div class="empty">
@@ -129,9 +239,11 @@ async function renderUploader(name) {
   }
 
   const videos = data.videos || [];
+  const backHref = data.platform ? `/p/${encodeURIComponent(data.platform)}` : '/';
   app.innerHTML = `
     <div class="page-head">
-      <a class="back" href="/">← 视频库</a>
+      <a class="back" href="${esc(backHref)}">← 视频库</a>
+      ${upAvatarHtml(data, data.platform || plat)}
       <h1>${esc(data.name)}</h1>
       <span class="sub">${videos.length} 个视频${data.uid ? ' · uid ' + esc(data.uid) : ''}</span>
     </div>
@@ -187,7 +299,7 @@ async function renderVideo(bvid) {
   const dur = fmtDuration(data.duration);
   app.innerHTML = `
     <div class="page-head">
-      <a class="back" href="/u/${encodeURIComponent(data.uploader.name)}">← ${esc(data.uploader.name)}</a>
+      <a class="back" href="/p/${encodeURIComponent(data.uploader.platform || currentPlatform)}/u/${encodeURIComponent(data.uploader.name)}">← ${esc(data.uploader.name)}</a>
       <button class="ghost small danger" type="button" style="margin-left:auto"
               data-delete-bvid="${esc(data.bvid)}" data-delete-title="${esc(data.title)}">删除到回收站</button>
     </div>
@@ -721,11 +833,28 @@ function trashRow(it) {
 
 /* ---------------- 视图：设置 ---------------- */
 
+function platformRowHtml(pl) {
+  return `
+    <div class="platform-row-line">
+      <input type="text" data-pf="id" placeholder="id" value="${esc(pl.id || '')}">
+      <input type="text" data-pf="name" placeholder="显示名" value="${esc(pl.name || '')}">
+      <input type="text" data-pf="color" placeholder="#颜色" value="${esc(pl.color || '')}">
+      <label class="platform-row-enabled"><input type="checkbox" data-pf="enabled"${pl.enabled ? ' checked' : ''}> 启用</label>
+    </div>`;
+}
+
+function platformRowsHtml() {
+  const list = window.__platformsCache || [];
+  if (!list.length) return '<p class="hint">当前没有平台配置。</p>';
+  return list.map(platformRowHtml).join('');
+}
+
 async function renderSettings() {
   app.innerHTML = '<div class="loading">加载中…</div>';
   let data;
   try {
     data = await api('/api/config');
+    window.__platformsCache = (data.config || {}).platforms?.list || [];
   } catch (err) {
     app.innerHTML = `<div class="empty"><div class="big">⚠️</div>加载失败：${esc(err.message)}</div>`;
     return;
@@ -756,6 +885,13 @@ async function renderSettings() {
         <label>自动清理保留天数（0 = 关闭，仅手动清理）<input type="number" name="trash.retention_days" min="0" step="1" value="${esc(val('trash', 'retention_days', 0))}"></label>
       </fieldset>
       <fieldset>
+        <legend>平台分类</legend>
+        <div id="platform-rows">${platformRowsHtml()}</div>
+        <button class="ghost small" type="button" id="platform-add">+ 添加平台</button>
+        <p class="hint">平台 id 用作目录名（downloads/&lt;平台&gt;/），只能是小写字母、数字、- 和 _；
+          未接入下载的平台会标注「暂未接入」。</p>
+      </fieldset>
+      <fieldset>
         <legend>服务</legend>
         <label>监听地址<input type="text" name="server.host" value="${esc(val('server', 'host'))}"></label>
         <label>端口<input type="number" name="server.port" min="1" max="65535" value="${esc(val('server', 'port', 8000))}"></label>
@@ -769,6 +905,14 @@ async function renderSettings() {
 
   const form = document.getElementById('settings-form');
   const statusBox = document.getElementById('settings-status');
+  document.getElementById('platform-add')?.addEventListener('click', () => {
+    const rows = document.getElementById('platform-rows');
+    const div = document.createElement('div');
+    div.className = 'platform-row';
+    div.innerHTML = platformRowHtml({ id: '', name: '', color: '', enabled: true });
+    rows.appendChild(div);
+  });
+
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     const config = {};
@@ -776,6 +920,19 @@ async function renderSettings() {
       const [section, key] = el.name.split('.');
       if (!config[section]) config[section] = {};
       config[section][key] = el.value;
+    // 平台分类单独收集（每行：id / 显示名 / 颜色 / 是否启用）
+    const platforms = [];
+    for (const row of form.querySelectorAll('.platform-row')) {
+      const pid = row.querySelector('[data-pf="id"]')?.value.trim() || '';
+      if (!pid) continue;
+      platforms.push({
+        id: pid,
+        name: row.querySelector('[data-pf="name"]')?.value.trim() || pid,
+        color: row.querySelector('[data-pf="color"]')?.value.trim() || '',
+        enabled: !!row.querySelector('[data-pf="enabled"]')?.checked,
+      });
+    }
+    config.platforms = { list: platforms };
     }
     const button = document.getElementById('settings-save');
     if (button) button.disabled = true;
@@ -803,7 +960,7 @@ function route() {
   const activeRoute = {
     '/': 'library', '/download': 'download', '/login': 'login',
     '/trash': 'trash', '/settings': 'settings',
-  }[path] || ((path.startsWith('/u/') || path.startsWith('/v/')) ? 'library' : '');
+  }[path] || ((path.startsWith('/u/') || path.startsWith('/v/') || path.startsWith('/p/')) ? 'library' : '');
   document.querySelectorAll('.nav a').forEach((el) => {
     el.classList.toggle('active', el.dataset.route === activeRoute);
   });
@@ -812,6 +969,17 @@ function route() {
   if (path === '/login') { renderLogin(); return; }
   if (path === '/trash') { renderTrash(); return; }
   if (path === '/settings') { renderSettings(); return; }
+
+  // 平台视频库：/p/<platform>
+  const pl = path.match(/^\/p\/([^/]+)\/?$/);
+  if (pl) { renderLibrary(decodeURIComponent(pl[1])); return; }
+
+  // 平台下的 up 主：/p/<platform>/u/<name>
+  const pu = path.match(/^\/p\/([^/]+)\/u\/([^/]+)\/?$/);
+  if (pu) {
+    renderUploader(decodeURIComponent(pu[2]), decodeURIComponent(pu[1]));
+    return;
+  }
 
   const u = path.match(/^\/u\/([^/]+)\/?$/);
   if (u) { renderUploader(decodeURIComponent(u[1])); return; }
@@ -897,4 +1065,5 @@ window.addEventListener('popstate', route);
 
 document.getElementById('refresh-btn').addEventListener('click', () => route());
 
+refreshUserArea();
 route();

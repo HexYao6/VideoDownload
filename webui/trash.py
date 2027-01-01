@@ -25,7 +25,14 @@ from pathlib import Path
 
 import appconfig
 from Bilibili.main import TIME_FORMAT
-from webui.library import IMAGE_EXTS, VIDEO_EXTS, download_root
+from webui.library import (
+    IMAGE_EXTS,
+    LEGACY_PLATFORM,
+    VIDEO_EXTS,
+    download_root,
+    iter_up_folders,
+    platform_root,
+)
 
 UP_INFO_FILE_NAME = "up.json"
 VIDEO_INFO_FILE_NAME = "videos.json"
@@ -90,18 +97,13 @@ def _is_trash_dir(folder: Path) -> bool:
         return False
 
 
-def _find_in_library(bvid: str) -> tuple[Path, dict, dict] | None:
-    """在下载库中查找 bvid，返回 (up主目录, videos记录, up信息)。"""
-    root = download_root()
-    if not root.is_dir():
-        return None
-    for folder in sorted(root.iterdir()):
-        if not folder.is_dir() or folder.name.startswith(".") or _is_trash_dir(folder):
-            continue
+def _find_in_library(bvid: str) -> tuple[str, Path, dict, dict] | None:
+    """在下载库中查找 bvid，返回 (平台, up主目录, videos记录, up信息)。"""
+    for platform, folder in iter_up_folders():
         videos = _read_json(folder / VIDEO_INFO_FILE_NAME)
         has_files = any(p.is_file() and p.stem == bvid for p in folder.iterdir())
         if bvid in videos or has_files:
-            return folder, videos, _read_json(folder / UP_INFO_FILE_NAME)
+            return platform, folder, videos, _read_json(folder / UP_INFO_FILE_NAME)
     return None
 
 
@@ -161,7 +163,7 @@ def delete_video(bvid: str) -> dict:
         if found is None:
             raise NotFoundError("视频不存在")
 
-        folder, videos, up_info = found
+        platform, folder, videos, up_info = found
         record = videos.get(bvid) if isinstance(videos.get(bvid), dict) else {}
         files = _existing_files(folder, bvid, record)
         if not files and not record:
@@ -195,6 +197,7 @@ def delete_video(bvid: str) -> dict:
         meta = {
             "id": trash_id,
             "bvid": bvid,
+            "platform": platform,
             "uploader": (up_info.get("up主名称") or "").strip() or folder.name,
             "uploaderUid": str(up_info.get("up主uid") or ""),
             "folder": folder.name,
@@ -224,6 +227,7 @@ def _meta_to_dict(meta: dict) -> dict:
     return {
         "id": meta.get("id") or "",
         "bvid": meta.get("bvid") or "",
+        "platform": meta.get("platform") or LEGACY_PLATFORM,
         "title": (record.get("视频名称") or "").strip() or meta.get("bvid") or "",
         "uploader": meta.get("uploader") or "",
         "uploaderUid": str(meta.get("uploaderUid") or ""),
@@ -274,7 +278,9 @@ def restore_video(trash_id: str) -> dict:
             folder_name = str(meta.get("uploader") or "unknown").strip() or "unknown"
             folder_name = folder_name.replace("/", "_").replace("\\", "_")
 
-        target_dir = download_root() / folder_name
+        # 旧回收站条目没有 platform 字段，按 B站恢复；恢复后按新结构落到平台目录
+        platform = str(meta.get("platform") or LEGACY_PLATFORM)
+        target_dir = platform_root(platform) / folder_name
         files = [name for name in (meta.get("files") or []) if Path(name).name == name]
         for name in files:
             if (target_dir / name).exists():
@@ -314,6 +320,7 @@ def restore_video(trash_id: str) -> dict:
             up_info["up主名称"] = meta.get("uploader")
         if meta.get("uploaderUid"):
             up_info["up主uid"] = meta.get("uploaderUid")
+        up_info.setdefault("平台", platform)
         bvs = set(up_info.get("视频BV号列表") or [])
         bvs.add(bvid)
         up_info["视频BV号列表"] = sorted(bvs)

@@ -14,12 +14,14 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 CONFIG_FILE = PROJECT_ROOT / "config.json"
+CACHE_DIR = PROJECT_ROOT / ".cache"
 
 # 内置默认值
 DEFAULTS: dict[str, Any] = {
@@ -48,6 +50,14 @@ DEFAULTS: dict[str, Any] = {
         # 自动清理保留天数；0 表示关闭自动清理（只手动清理）
         "retention_days": 0,
     },
+    "platforms": {
+        # 视频库的平台大类，按顺序显示；enabled=false 的页签置灰不可点
+        "list": [
+            {"id": "bilibili", "name": "B站", "color": "#fb7299", "enabled": True},
+            {"id": "douyin", "name": "抖音", "color": "#161823", "enabled": True},
+            {"id": "youtube", "name": "YouTube", "color": "#ff0000", "enabled": True},
+        ],
+    },
 }
 
 # 环境变量覆盖：{(节, 键): 环境变量名}
@@ -69,7 +79,11 @@ CONFIG_SCHEMA: dict[str, dict[str, type]] = {
     "cookie": {"file": str},
     "server": {"host": str, "port": int},
     "trash": {"dir": str, "retention_days": int},
+    "platforms": {"list": list},
 }
+
+# 平台 id 只能是简单的路径安全字符
+_PLATFORM_ID_RE = re.compile(r"^[a-z0-9_-]{1,24}$")
 
 
 class ConfigError(ValueError):
@@ -155,6 +169,8 @@ def save_config(updates: dict) -> dict:
                     raise ConfigError(f"{section}.{key} 必须是整数")
             elif expected is str:
                 value = str(value or "").strip()
+            elif expected is list:
+                value = _clean_platform_list(value)
             cleaned.setdefault(section, {})[key] = value
 
     # 逐项校验
@@ -182,6 +198,36 @@ def save_config(updates: dict) -> dict:
             tmp.unlink(missing_ok=True)
 
     return load_file_config()
+
+
+def _clean_platform_list(value) -> list[dict]:
+    """校验并规范化平台列表。"""
+    if not isinstance(value, list) or not value:
+        raise ConfigError("platforms.list 必须是非空数组")
+    result: list[dict] = []
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, dict):
+            raise ConfigError("platforms.list 的每一项必须是对象")
+        pid = str(item.get("id") or "").strip().lower()
+        if not _PLATFORM_ID_RE.fullmatch(pid):
+            raise ConfigError(
+                f"平台 id 只能包含小写字母、数字、- 和 _（1-24 位）：{pid!r}"
+            )
+        if pid in seen:
+            raise ConfigError(f"平台 id 不能重复：{pid}")
+        seen.add(pid)
+        name = str(item.get("name") or "").strip() or pid
+        color = str(item.get("color") or "").strip()
+        result.append(
+            {
+                "id": pid,
+                "name": name,
+                "color": color,
+                "enabled": bool(item.get("enabled", True)),
+            }
+        )
+    return result
 
 
 def resolve_path(value: str | os.PathLike) -> Path:
@@ -223,6 +269,29 @@ def download_dir() -> Path:
     return resolve_path(load_config()["download"]["dir"])
 
 
+def platforms() -> list[dict]:
+    """平台大类列表（已在配置校验中规范化）。"""
+    value = load_config().get("platforms", {}).get("list")
+    if isinstance(value, list) and value:
+        return value
+    return copy.deepcopy(DEFAULTS["platforms"]["list"])
+
+
+def platform(id_: str) -> dict | None:
+    """按 id 取平台配置；找不到返回 None。"""
+    for item in platforms():
+        if item.get("id") == id_:
+            return item
+    return None
+
+
+def platform_dir(platform_id: str) -> Path:
+    """某平台的视频保存目录：<download.dir>/<platform_id>。"""
+    if not _PLATFORM_ID_RE.fullmatch(str(platform_id or "")):
+        raise ValueError(f"无效的平台 id: {platform_id!r}")
+    return download_dir() / platform_id
+
+
 def cookie_file() -> Path:
     """Cookie 文件路径。"""
     return resolve_path(load_config()["cookie"]["file"])
@@ -253,3 +322,9 @@ def trash_retention_days() -> int:
     except (TypeError, ValueError):
         return 0
     return max(0, days)
+
+
+def cache_dir() -> Path:
+    """小文件缓存目录（登录用户头像等，已被 .gitignore 忽略）。"""
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    return CACHE_DIR

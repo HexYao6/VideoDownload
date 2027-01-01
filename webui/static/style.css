@@ -38,7 +38,8 @@ a { color: inherit; text-decoration: none; }
   z-index: 10;
 }
 .brand { font-size: 17px; font-weight: 600; }
-.nav { display: flex; gap: 6px; flex: 1; }
+.nav { display: flex; gap: 6px; }
+.topbar-right { display: flex; align-items: center; gap: 12px; margin-left: auto; }
 .nav a {
   padding: 7px 14px;
   border-radius: 8px;
@@ -457,3 +458,77 @@ select.quality-select:focus { outline: none; border-color: var(--accent); }
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 .settings-form input:focus { outline: none; border-color: var(--accent); }
+
+/* ---------- 右上角用户区 ---------- */
+.user-menu { position: relative; }
+.user-trigger {
+  display: flex; align-items: center; gap: 8px;
+  background: var(--panel-2); border: 1px solid var(--border);
+  color: var(--text); padding: 4px 10px 4px 4px;
+  border-radius: 99px; cursor: pointer; font-size: 13px;
+}
+.user-trigger:hover { border-color: var(--accent); }
+.user-avatar {
+  width: 26px; height: 26px; border-radius: 50%;
+  object-fit: cover; background: var(--accent-soft);
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--accent); font-size: 12px; font-weight: 600; flex-shrink: 0;
+}
+.user-name { max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.user-caret { color: var(--muted); font-size: 10px; }
+.user-dropdown {
+  position: absolute; right: 0; top: calc(100% + 8px);
+  min-width: 150px; background: var(--panel);
+  border: 1px solid var(--border); border-radius: 10px;
+  padding: 6px; display: none; flex-direction: column; gap: 2px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .45); z-index: 20;
+}
+.user-dropdown.open { display: flex; }
+.user-dropdown a, .user-dropdown button {
+  display: block; width: 100%; text-align: left;
+  padding: 8px 12px; border-radius: 7px;
+  background: none; border: none; color: var(--text);
+  font-size: 13px; cursor: pointer;
+}
+.user-dropdown a:hover, .user-dropdown button:hover { background: var(--panel-2); }
+
+/* ---------- 平台页签 ---------- */
+.platform-tabs {
+  display: flex; gap: 8px; flex-wrap: wrap;
+  margin-bottom: 22px; padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+.platform-tab {
+  padding: 7px 16px; border-radius: 99px;
+  border: 1px solid var(--border); background: var(--panel);
+  color: var(--muted); font-size: 14px; transition: all .15s;
+}
+.platform-tab:hover { color: var(--text); border-color: var(--tab-color, var(--accent)); }
+.platform-tab.active {
+  background: var(--tab-color, var(--accent)); border-color: transparent;
+  color: #fff; font-weight: 500;
+}
+.platform-tab.disabled { opacity: .45; cursor: not-allowed; }
+
+/* ---------- up 主头像 ---------- */
+.up-avatar-img {
+  width: 46px; height: 46px; border-radius: 50%;
+  object-fit: cover; background: var(--accent-soft); flex-shrink: 0;
+}
+
+/* ---------- 设置页：平台分类编辑 ---------- */
+.platform-row { margin-top: 10px; }
+.platform-row-line {
+  display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.platform-row-line input[type=text] {
+  flex: 1; min-width: 120px;
+  background: var(--panel-2); border: 1px solid var(--border);
+  color: var(--text); padding: 7px 11px; border-radius: 8px; font-size: 13px;
+}
+.platform-row-line input[type=text]:focus { outline: none; border-color: var(--accent); }
+.platform-row-enabled {
+  display: flex; align-items: center; gap: 5px;
+  font-size: 13px; color: var(--muted); flex-shrink: 0;
+}

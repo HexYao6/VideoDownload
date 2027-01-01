@@ -2,6 +2,7 @@
 /cookies.txt
 /downloads
 /trash
+/.cache
 __pycache__/
 *.py[cod]
 .venv/

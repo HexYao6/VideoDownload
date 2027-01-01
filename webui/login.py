@@ -256,9 +256,12 @@ def login_status(path: Path | None = None) -> dict:
     """检查当前是否已登录，并尝试取回用户名。"""
     cookies = read_cookie_file(path)
     if not cookies.get("SESSDATA"):
-        return {"loggedIn": False, "username": "", "hasCookie": bool(cookies)}
+        return {
+            "loggedIn": False, "username": "", "hasCookie": bool(cookies),
+            "avatar": None,
+        }
 
-    result = {"loggedIn": True, "username": "", "hasCookie": True}
+    result = {"loggedIn": True, "username": "", "hasCookie": True, "avatar": None}
     try:
         resp = requests.get(
             NAV_URL,
@@ -271,6 +274,12 @@ def login_status(path: Path | None = None) -> dict:
         data = payload.get("data") or {}
         if data.get("isLogin"):
             result["username"] = data.get("uname") or ""
+            face = str(data.get("face") or "").strip()
+            if face:
+                # 缓存头像到本地，避免每次打开页面都要回源 B 站
+                avatar_path = appconfig.cache_dir() / "login_avatar.jpg"
+                if _refresh_login_avatar(face, avatar_path, data.get("mid")):
+                    result["avatar"] = "/api/login/avatar"
         else:
             # 登录态可能已失效
             result["loggedIn"] = False
@@ -280,9 +289,41 @@ def login_status(path: Path | None = None) -> dict:
     return result
 
 
+def _refresh_login_avatar(face: str, avatar_path: Path, mid=None) -> bool:
+    """下载登录用户头像到缓存目录（face URL 变化或文件缺失时才重新下载）。"""
+    meta_path = avatar_path.with_suffix(".meta.txt")
+    key = f"{mid or ''}\n{face}"
+    try:
+        if (
+            avatar_path.is_file()
+            and avatar_path.stat().st_size > 0
+            and meta_path.is_file()
+            and meta_path.read_text(encoding="utf-8") == key
+        ):
+            return True
+        resp = requests.get(
+            face,
+            impersonate="chrome",
+            headers={"Referer": "https://www.bilibili.com/"},
+            timeout=30,
+        )
+        resp.raise_for_status()
+        avatar_path.parent.mkdir(parents=True, exist_ok=True)
+        avatar_path.write_bytes(resp.content)
+        meta_path.write_text(key, encoding="utf-8")
+        return True
+    except Exception:
+        return avatar_path.is_file()
+
+
 def logout(path: Path | None = None) -> bool:
     """清除本地登录态。"""
     target = Path(path or appconfig.cookie_file())
+    for cached in (
+        appconfig.cache_dir() / "login_avatar.jpg",
+        appconfig.cache_dir() / "login_avatar.meta.txt",
+    ):
+        cached.unlink(missing_ok=True)
     if target.is_file():
         target.unlink()
         return True

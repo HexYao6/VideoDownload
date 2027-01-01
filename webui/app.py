@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from starlette.applications import Starlette
@@ -18,7 +20,11 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+import appconfig
+from webui import formats as formats_mod
+from webui import trash
 from webui.auth import TokenAuthMiddleware
+from webui.extract import extract_bvids, parse_input
 from webui.library import find_video, load_library
 from webui.login import (
     STATUS_EXPIRED,
@@ -37,6 +43,29 @@ INDEX_HTML = STATIC_DIR / "index.html"
 
 # 下载任务管理器
 manager = TaskManager()
+
+_BVID_RE = re.compile(r"^BV[0-9A-Za-z]{10}$")
+_FORMAT_ID_RE = re.compile(r"^[0-9A-Za-z_.-]{1,32}$")
+
+
+@asynccontextmanager
+async def lifespan(app):
+    """启动时立即清理一次过期回收站，之后每小时清理一次。"""
+    async def cleaner():
+        while True:
+            try:
+                await run_in_threadpool(trash.purge_expired)
+            except Exception:
+                pass
+            await asyncio.sleep(3600)
+
+    task = asyncio.create_task(cleaner())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
 
 
 def _shell() -> HTMLResponse:
@@ -66,6 +95,16 @@ async def page_download(request):
 
 async def page_login(request):
     """扫码登录页。"""
+    return _shell()
+
+
+async def page_trash(request):
+    """回收站页。"""
+    return _shell()
+
+
+async def page_settings(request):
+    """设置页。"""
     return _shell()
 
 
@@ -187,47 +226,185 @@ async def _find_media(bvid: str, *, video: bool) -> Path | None:
 
 
 async def api_download_start(request):
-    """提交下载任务，支持一次提交多个 BV 号。"""
+    """提交下载任务，支持多个 BV 号与按视频选择清晰度。"""
     try:
         payload = await request.json()
     except (json.JSONDecodeError, ValueError):
         return JSONResponse({"error": "请求体不是合法 JSON"}, status_code=400)
 
-    # 兼容单个 bvid 与批量 bvids 两种写法
-    raw = payload.get("bvids")
-    if raw is None:
-        raw = [payload.get("bvid")]
-    if not isinstance(raw, list):
-        raw = [raw]
-
-    bvids: list[str] = []
+    entries: list[tuple[str, str | None, str]] = []
     invalid: list[str] = []
-    for item in raw:
-        bvid = str(item or "").strip()
-        if not bvid:
-            continue
-        if not bvid.startswith("BV"):
-            invalid.append(bvid)
-            continue
-        if bvid not in bvids:
-            bvids.append(bvid)
+    seen: set[str] = set()
 
-    if not bvids:
+    def add_entry(source: str, format_id: str | None, quality: str) -> None:
+        if not source:
+            return
+        found = extract_bvids(source)
+        bvid = found[0] if found else (source if _BVID_RE.fullmatch(source) else "")
+        if not bvid:
+            invalid.append(source)
+            return
+        if bvid in seen:
+            return
+        seen.add(bvid)
+        entries.append((bvid, format_id, quality))
+
+    raw_items = payload.get("items") if isinstance(payload, dict) else None
+    if isinstance(raw_items, list) and raw_items:
+        for entry in raw_items:
+            if isinstance(entry, dict):
+                source = str(entry.get("bvid") or entry.get("text") or entry.get("url") or "").strip()
+                format_id = str(entry.get("formatId") or entry.get("format_id") or "").strip() or None
+                quality = str(entry.get("quality") or "").strip()[:40]
+            else:
+                source = str(entry or "").strip()
+                format_id = None
+                quality = ""
+            if format_id is not None and not _FORMAT_ID_RE.fullmatch(format_id):
+                return JSONResponse({"error": f"无效的清晰度格式 ID：{format_id}"}, status_code=400)
+            add_entry(source, format_id, quality)
+    else:
+        # 兼容旧写法：{"bvid": ...} 或 {"bvids": [...]}
+        raw = payload.get("bvids") if isinstance(payload, dict) else None
+        if raw is None:
+            raw = [payload.get("bvid")] if isinstance(payload, dict) else []
+        if not isinstance(raw, list):
+            raw = [raw]
+        for item in raw:
+            add_entry(str(item or "").strip(), None, "")
+
+    if not entries:
         if invalid:
             return JSONResponse(
-                {"error": f"BV 号应以 BV 开头，例如 BV1dfJk6hEjX（无效：{', '.join(invalid)}）"},
+                {"error": f"未找到有效的 BV 号（无效：{', '.join(invalid[:5])}）"},
                 status_code=400,
             )
-        return JSONResponse({"error": "请输入 BV 号"}, status_code=400)
+        return JSONResponse({"error": "请输入 BV 号或视频链接"}, status_code=400)
 
     semaphore = manager._get_semaphore()
     tasks = []
-    for bvid in bvids:
-        task = manager.start(bvid)
+    for bvid, format_id, quality in entries:
+        task = manager.start(bvid, format_id=format_id, quality_label=quality)
         asyncio.create_task(run_task(task, semaphore))
         tasks.append(task)
 
     return JSONResponse({"tasks": [t.to_dict() for t in tasks], "invalid": invalid})
+
+
+async def api_delete_video(request):
+    """把视频移到回收站。"""
+    bvid = request.path_params["bvid"]
+    if manager.has_active(bvid):
+        return JSONResponse({"error": "该视频正在下载中，请等待完成后再删除"}, status_code=409)
+    try:
+        item = await run_in_threadpool(trash.delete_video, bvid)
+    except trash.NotFoundError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    except trash.TrashError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, "trash": item})
+
+
+async def api_parse(request):
+    """从文本/链接中解析 BV 号（含 b23.tv 短链）。"""
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return JSONResponse({"error": "请求体不是合法 JSON"}, status_code=400)
+
+    text = str(payload.get("text") or "").strip() if isinstance(payload, dict) else ""
+    if not text:
+        return JSONResponse({"error": "请输入 BV 号或视频链接"}, status_code=400)
+
+    result = await run_in_threadpool(parse_input, text)
+    if not result["items"] and not result["unresolved"]:
+        return JSONResponse({"error": "未识别到 BV 号或视频链接"}, status_code=400)
+    return JSONResponse(result)
+
+
+async def api_formats(request):
+    """查询某个视频的可用清晰度。"""
+    bvid = request.path_params["bvid"]
+    if not _BVID_RE.fullmatch(bvid):
+        return JSONResponse({"error": "无效的 BV 号"}, status_code=400)
+    force = request.query_params.get("force") in ("1", "true", "yes")
+    try:
+        data = await run_in_threadpool(formats_mod.query_formats, bvid, force)
+    except Exception as exc:
+        return JSONResponse({"error": f"查询清晰度失败：{exc}"}, status_code=502)
+    return JSONResponse(data)
+
+
+async def api_trash_list(request):
+    """列出回收站条目（顺带清理过期条目）。"""
+    await run_in_threadpool(trash.purge_expired)
+    items = await run_in_threadpool(trash.list_trash)
+    return JSONResponse(
+        {
+            "items": items,
+            "totalSize": sum(int(i.get("size") or 0) for i in items),
+            "retentionDays": appconfig.trash_retention_days(),
+        }
+    )
+
+
+async def api_trash_restore(request):
+    """恢复回收站中的视频。"""
+    trash_id = request.path_params["trash_id"]
+    try:
+        result = await run_in_threadpool(trash.restore_video, trash_id)
+    except trash.NotFoundError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    except trash.ConflictError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    except trash.TrashError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse(result)
+
+
+async def api_trash_purge(request):
+    """彻底删除某个回收站条目。"""
+    trash_id = request.path_params["trash_id"]
+    try:
+        await run_in_threadpool(trash.purge_trash, trash_id)
+    except trash.NotFoundError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    return JSONResponse({"ok": True})
+
+
+async def api_trash_empty(request):
+    """清空回收站。"""
+    removed = await run_in_threadpool(trash.empty_trash)
+    return JSONResponse({"ok": True, "removed": removed})
+
+
+async def media_trash_cover(request):
+    """回收站条目里的封面图片。"""
+    path = await run_in_threadpool(trash.trash_cover_path, request.path_params["trash_id"])
+    if path is None:
+        return JSONResponse({"error": "未找到封面"}, status_code=404)
+    return FileResponse(path, media_type="image/jpeg")
+
+
+async def api_config(request):
+    """读取或保存常规配置。"""
+    if request.method == "GET":
+        return JSONResponse({"config": appconfig.load_file_config()})
+
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return JSONResponse({"error": "请求体不是合法 JSON"}, status_code=400)
+
+    updates = payload.get("config") if isinstance(payload, dict) and isinstance(payload.get("config"), dict) else payload
+    try:
+        saved = appconfig.save_config(updates)
+    except appconfig.ConfigError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    formats_mod.clear_cache()
+    await run_in_threadpool(trash.purge_expired)
+    return JSONResponse({"config": saved})
 
 
 async def api_downloads(request):
@@ -252,9 +429,19 @@ def create_app() -> Starlette:
         Route("/v/{bvid}", page_video),
         Route("/download", page_download),
         Route("/login", page_login),
+        Route("/trash", page_trash),
+        Route("/settings", page_settings),
         Route("/api/library", api_library),
         Route("/api/uploaders/{name}", api_uploader),
         Route("/api/videos/{bvid}", api_video),
+        Route("/api/videos/{bvid}", api_delete_video, methods=["DELETE"]),
+        Route("/api/parse", api_parse, methods=["POST"]),
+        Route("/api/formats/{bvid}", api_formats),
+        Route("/api/trash", api_trash_list),
+        Route("/api/trash", api_trash_empty, methods=["DELETE"]),
+        Route("/api/trash/{trash_id}/restore", api_trash_restore, methods=["POST"]),
+        Route("/api/trash/{trash_id}", api_trash_purge, methods=["DELETE"]),
+        Route("/api/config", api_config, methods=["GET", "POST"]),
         Route("/api/download", api_download_start, methods=["POST"]),
         Route("/api/downloads", api_downloads),
         Route("/api/download/{task_id}", api_download_status),
@@ -264,11 +451,13 @@ def create_app() -> Starlette:
         Route("/api/login/logout", api_login_logout, methods=["POST"]),
         Route("/media/video/{bvid}", media_video),
         Route("/media/cover/{bvid}", media_cover),
+        Route("/media/trash/{trash_id}/cover", media_trash_cover),
         Mount("/static", StaticFiles(directory=STATIC_DIR), name="static"),
     ]
     return Starlette(
         routes=routes,
         middleware=[Middleware(TokenAuthMiddleware)],
+        lifespan=lifespan,
     )
 
 

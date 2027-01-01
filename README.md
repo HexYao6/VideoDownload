@@ -32,7 +32,8 @@ mkdir -p tools/ffmpeg && cp /path/to/ffmpeg /path/to/ffprobe tools/ffmpeg/
   "ffmpeg":   { "dir": "tools/ffmpeg", "path": "" },
   "download": { "dir": "downloads" },
   "cookie":   { "file": "cookies.txt" },
-  "server":   { "host": "0.0.0.0", "port": 8000 }
+  "server":   { "host": "0.0.0.0", "port": 8000 },
+  "trash":    { "dir": "trash", "retention_days": 0 }
 }
 ```
 
@@ -43,11 +44,17 @@ mkdir -p tools/ffmpeg && cp /path/to/ffmpeg /path/to/ffprobe tools/ffmpeg/
 | `download.dir` | 视频保存目录 |
 | `cookie.file` | Cookie 文件路径 |
 | `server.host` / `server.port` | WebUI 监听地址与端口 |
+| `trash.dir` | 回收站目录 |
+| `trash.retention_days` | 回收站自动清理保留天数；`0` 表示关闭（只手动清理） |
 
 所有路径都相对项目根目录解析。环境变量可以覆盖配置：
 `VIDEODOWNLOAD_FFMPEG_PATH`、`VIDEODOWNLOAD_FFMPEG_DIR`、`VIDEODOWNLOAD_DOWNLOAD_DIR`、
 `VIDEODOWNLOAD_COOKIE_FILE`、`VIDEODOWNLOAD_HOST`、`VIDEODOWNLOAD_PORT`、
+`VIDEODOWNLOAD_TRASH_DIR`、`VIDEODOWNLOAD_TRASH_RETENTION_DAYS`、
 `VIDEODOWNLOAD_CONCURRENCY`（同时下载数，默认 3）。
+
+以上常规配置都可以在 WebUI 的「设置」页面（`/settings`）里直接修改并保存到 `config.json`；
+修改监听地址/端口需要重启服务后生效。回收站配置修改后立即生效，并会立刻清理已过期条目。
 
 ## 使用
 
@@ -83,8 +90,10 @@ uv run python -m webui --port 8080
 | 视频库 | `/` | 按 up 主分组展示所有已下载内容 |
 | up 主详情 | `/u/<up主名>` | 该 up 主下的视频列表（封面 + 名称 + 简介 + 清晰度） |
 | 播放页 | `/v/<BV号>` | 在线播放，显示标题、时长、清晰度与简介 |
-| 下载 | `/download` | 输入 BV 号即可下载，进度条实时显示，可多条并行 |
+| 下载 | `/download` | 输入 BV 号或视频链接，解析后逐个选择清晰度再下载，进度条实时显示，可多条并行 |
 | 登录 | `/login` | 扫码登录 B 站，解锁大会员画质 |
+| 回收站 | `/trash` | 查看已删除视频，支持恢复、彻底删除、清空回收站 |
+| 设置 | `/settings` | 修改 ffmpeg 路径、下载目录、Cookie 文件、回收站配置、监听地址等 |
 
 ### 扫码登录
 
@@ -102,11 +111,27 @@ uv run python -m webui --port 8080
 
 下载页支持：
 
-- 一次粘贴多个 BV 号（空格 / 逗号 / 换行分隔），**多条视频并行下载**；
+- 直接粘贴 BV 号、B 站视频链接（含手机链接、带分享文案的整段文本）或多个混排，
+  也可以用 `b23.tv` / `bili2233.cn` 短链（服务端跟随跳转解析 BV）；
+- 解析后每个视频单独选择清晰度（如 `4K`、`1080P`、`720P`、`480P` 等），
+  可用选项取决于当前 B 站登录状态；不选时默认「最高可用」；
+- 所选清晰度在下载时不可用会**任务失败并明确提示**，不会静默降级；
+- 一次添加多个视频后一起提交，**多条视频并行下载**；
 - 从下拉框里直接挑选视频库中已有的视频重新下载（例如换了 cookie 后想要更高画质）；
 - 每个任务一条进度条，显示百分比、已下载字节、速度与剩余时间。
 
 前端是原生 JS + JSON 接口，没有额外的模板引擎依赖。
+
+### 删除与回收站
+
+- 在 up 主视频列表和播放页都可以点击删除，删除会把视频与封面**移到回收站**，
+  不会立刻丢失；视频下载进行中时不允许删除；
+- 回收站（`/trash`）里可以单独「恢复」或「彻底删除」，也可以「清空回收站」；
+- 若视频库里已经存在同一个 BV 号，恢复会被拒绝（409），避免覆盖现有文件；
+- 删除最后一个视频后空的 up 主目录会被清理，恢复时会自动重建；
+- 可在「设置」里配置 `trash.retention_days`：大于 0 时到期的回收站条目会被自动永久删除
+  （服务启动、定时任务及访问回收站时都会检查）；默认为 `0`，关闭自动清理；
+- 回收站目录默认是项目根目录的 `trash/`，已在 `.gitignore` 中忽略。
 
 #### 访问口令（局域网共享时建议开启）
 
@@ -181,6 +206,16 @@ downloads/
     ├── BVxxxx.jpg        # 封面
     ├── up.json           # up 主信息 + 视频 BV 号列表
     └── videos.json       # 以 BV 号为 key 的视频明细
+```
+
+被删除的视频暂存在回收站目录（默认 `trash/`）：
+
+```
+trash/
+└── <trash_id>/
+    ├── meta.json         # 原 up 主、videos.json 记录快照、文件列表、删除时间、大小
+    ├── BVxxxx.mp4
+    └── BVxxxx.jpg
 ```
 
 - `up.json`：记录 up 主名称、uid，以及该 up 主下已下载视频的 BV 号列表（增量、去重、按 BV 号排序）

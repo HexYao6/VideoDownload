@@ -7,6 +7,7 @@
 """
 
 import json
+import re
 import shutil
 import time
 from datetime import datetime
@@ -182,7 +183,8 @@ def _apply_cookie_opts(ydl_opts: dict, cookie) -> None:
         print(f"🍪 使用浏览器 Cookie: {browser_spec}")
         return
 
-    path = cookie if (isinstance(cookie, str) and cookie) else COOKIE_FILE_PATH
+    default_cookie = str(appconfig.cookie_file())
+    path = cookie if (isinstance(cookie, str) and cookie) else default_cookie
     if path and Path(path).exists():
         ydl_opts["cookiefile"] = path
         print(f"🍪 使用 Cookie 文件: {path}")
@@ -273,6 +275,12 @@ def _extract_with_retry(ydl_opts: dict, video_url: str) -> dict:
         except Exception as exc:
             last_error = exc
             detail = str(exc).splitlines()[0][:120] if str(exc) else exc
+            # 选了不存在的清晰度（或当前账号不可用）时不必重试，直接给出明确提示
+            if "Requested format is not available" in str(exc):
+                raise RuntimeError(
+                    "所选清晰度当前不可用（可能需要登录或大会员），"
+                    "请重新查询可用清晰度后重试。"
+                ) from exc
             print(f"⚠️ 提取失败（第 {attempt}/{MAX_ATTEMPTS} 次）: {detail}")
             if attempt < MAX_ATTEMPTS:
                 time.sleep(RETRY_BACKOFF * attempt * 2)
@@ -300,10 +308,15 @@ def _normalize_fps(value) -> float | None:
     return None
 
 
-def _build_ydl_opts(outtmpl: str, cookie=None, progress_hook=None) -> dict:
+def _build_ydl_opts(
+    outtmpl: str,
+    cookie=None,
+    progress_hook=None,
+    format_selector: str | None = None,
+) -> dict:
     """构造 yt-dlp 参数。"""
     ydl_opts = {
-        "format": "bestvideo+bestaudio/best",
+        "format": format_selector or "bestvideo+bestaudio/best",
         "outtmpl": outtmpl,
         "merge_output_format": "mp4",
         "noplaylist": True,
@@ -339,9 +352,10 @@ def fetch_video_info(bvid: str, cookie=None) -> dict:
 
 def download_bilibili_video(
     bvid: str,
-    download_dir: str = DOWNLOAD_DIR_PATH,
+    download_dir: str | Path | None = None,
     cookie=None,
     progress_hook=None,
+    format_id: str | None = None,
 ) -> str:
     """根据 BV 号使用 yt-dlp 下载 B 站视频。
 
@@ -353,12 +367,15 @@ def download_bilibili_video(
 
     参数:
         bvid: B 站视频的 BV 号（必填），例如 "BV1GJ411x7h7"。
-        download_dir: 视频保存地址（目录），默认使用 DOWNLOAD_DIR_PATH。
+        download_dir: 视频保存地址（目录），默认使用 config.json 的 download.dir。
         cookie: Cookie 来源（可选），用于解锁大会员画质。可传：
                 None（默认，回退使用 COOKIE_FILE_PATH）、cookies.txt 文件路径(str)、
                 或浏览器来源元组，如 ("chrome",) / ("edge", "Default", None, None)。
         progress_hook: 下载进度回调（可选），yt-dlp 每次状态变化都会调用，
                 参数是一个包含 downloaded_bytes / total_bytes / status 等字段的字典。
+        format_id: 指定要下载的清晰度对应的 yt-dlp format_id（来自清晰度查询接口）；
+                  None 表示使用最高可用清晰度。指定后若该清晰度不可用会直接报错，
+                  不会静默降级。
 
     返回:
         该 up 主文件夹的路径。
@@ -370,6 +387,17 @@ def download_bilibili_video(
     if not bvid.startswith("BV"):
         raise ValueError(f"无效的 B 站 BV 号: {bvid}")
 
+    if download_dir is None:
+        download_dir = appconfig.download_dir()
+
+    # 格式选择器只允许安全的 format_id 字符，防止拼接 yt-dlp 格式串时注入
+    format_selector = None
+    if format_id:
+        if not re.fullmatch(r"[0-9A-Za-z_.-]{1,32}", str(format_id)):
+            raise ValueError(f"无效的清晰度格式 ID: {format_id}")
+        # 指定清晰度 + 最佳音轨；若音轨缺失则回退到该视频格式本身
+        format_selector = f"{format_id}+bestaudio/{format_id}"
+
     _check_ffmpeg()
 
     video_url = f"{BILIBILI_URL_PREFIX}{bvid}"
@@ -377,7 +405,12 @@ def download_bilibili_video(
     # 输出模板：以 up 主名称作为子文件夹，视频文件以 BV 号命名
     outtmpl = str(Path(download_dir) / "%(uploader)s" / f"{bvid}.%(ext)s")
 
-    ydl_opts = _build_ydl_opts(outtmpl, cookie=cookie, progress_hook=progress_hook)
+    ydl_opts = _build_ydl_opts(
+        outtmpl,
+        cookie=cookie,
+        progress_hook=progress_hook,
+        format_selector=format_selector,
+    )
 
     print(f"🔗 待下载视频 URL: {video_url}")
 

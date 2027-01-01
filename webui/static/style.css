@@ -97,8 +97,29 @@ button.ghost:hover { color: var(--text); border-color: var(--accent); }
   transition: transform .16s, border-color .16s;
   display: flex;
   flex-direction: column;
+  position: relative;
 }
 .card:hover { transform: translateY(-3px); border-color: var(--accent); }
+.card-main { display: flex; flex-direction: column; flex: 1; color: inherit; }
+.icon-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(15, 17, 21, .78);
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  display: flex; align-items: center; justify-content: center;
+  opacity: 0;
+  transition: opacity .15s, color .15s, border-color .15s;
+}
+.card:hover .icon-btn, .icon-btn:focus-visible { opacity: 1; }
+.icon-btn:hover { color: var(--err); border-color: var(--err); }
 
 .thumb {
   aspect-ratio: 16 / 9;
@@ -335,3 +356,99 @@ a.btn-link:hover { text-decoration: underline; }
 .qr-tip { color: var(--muted); font-size: 13px; text-align: center; }
 .qr-tip.err { color: var(--err); }
 button.ghost.small { padding: 4px 11px; font-size: 13px; }
+button.ghost.danger:hover { color: var(--err); border-color: var(--err); }
+
+/* ---------- 下载页（链接解析 + 清晰度选择） ---------- */
+.panel.wide { max-width: 900px; }
+.input-area { display: flex; flex-direction: column; gap: 10px; }
+textarea {
+  width: 100%;
+  min-height: 88px;
+  resize: vertical;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  padding: 10px 14px;
+  border-radius: 9px;
+  font-size: 14px;
+  line-height: 1.6;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+textarea:focus { outline: none; border-color: var(--accent); }
+.input-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+
+.pending-list { display: flex; flex-direction: column; gap: 10px; }
+.pending-item {
+  display: flex; align-items: center; gap: 14px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 16px;
+  flex-wrap: wrap;
+}
+.pending-main { flex: 1; min-width: 180px; }
+.pending-title { font-weight: 500; font-size: 14px; word-break: break-all; }
+.pending-sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.pending-ctrl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pending-hint { color: var(--muted); font-size: 13px; }
+.pending-hint.err { color: var(--err); }
+select.quality-select {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+select.quality-select:focus { outline: none; border-color: var(--accent); }
+
+/* ---------- 回收站 ---------- */
+.trash-list { display: flex; flex-direction: column; gap: 12px; }
+.trash-item {
+  display: flex; align-items: center; gap: 16px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 16px;
+  flex-wrap: wrap;
+}
+.trash-cover {
+  width: 128px; aspect-ratio: 16 / 9;
+  background: var(--panel-2);
+  border-radius: 8px; overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+  flex-shrink: 0;
+}
+.trash-cover img { width: 100%; height: 100%; object-fit: cover; }
+.trash-cover .ph { font-size: 24px; opacity: .35; }
+.trash-body { flex: 1; min-width: 200px; }
+.trash-title { font-weight: 500; font-size: 15px; word-break: break-all; }
+.trash-meta {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  color: var(--muted); font-size: 12px; margin-top: 6px;
+}
+.trash-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* ---------- 设置页 ---------- */
+.settings-form fieldset {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px 16px;
+  margin: 0 0 16px;
+}
+.settings-form legend { color: var(--accent); font-size: 13px; padding: 0 6px; }
+.settings-form label {
+  display: flex; flex-direction: column; gap: 6px;
+  font-size: 13px; color: var(--muted); margin-top: 12px;
+}
+.settings-form input[type=text],
+.settings-form input[type=number] {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  padding: 9px 12px;
+  border-radius: 9px;
+  font-size: 14px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.settings-form input:focus { outline: none; border-color: var(--accent); }

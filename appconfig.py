@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
@@ -41,6 +42,12 @@ DEFAULTS: dict[str, Any] = {
         "host": "0.0.0.0",
         "port": 8000,
     },
+    "trash": {
+        # 回收站目录
+        "dir": "trash",
+        # 自动清理保留天数；0 表示关闭自动清理（只手动清理）
+        "retention_days": 0,
+    },
 }
 
 # 环境变量覆盖：{(节, 键): 环境变量名}
@@ -51,12 +58,28 @@ ENV_OVERRIDES: dict[tuple[str, str], str] = {
     ("cookie", "file"): "VIDEODOWNLOAD_COOKIE_FILE",
     ("server", "host"): "VIDEODOWNLOAD_HOST",
     ("server", "port"): "VIDEODOWNLOAD_PORT",
+    ("trash", "dir"): "VIDEODOWNLOAD_TRASH_DIR",
+    ("trash", "retention_days"): "VIDEODOWNLOAD_TRASH_RETENTION_DAYS",
 }
+
+# 允许通过 WebUI 修改的配置项及其类型
+CONFIG_SCHEMA: dict[str, dict[str, type]] = {
+    "ffmpeg": {"dir": str, "path": str},
+    "download": {"dir": str},
+    "cookie": {"file": str},
+    "server": {"host": str, "port": int},
+    "trash": {"dir": str, "retention_days": int},
+}
+
+
+class ConfigError(ValueError):
+    """配置校验失败。"""
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
     """递归合并两个字典，override 优先。"""
-    merged = dict(base)
+    # 先深拷贝，避免调用方修改返回结果时污染 DEFAULTS 里的嵌套字典
+    merged = copy.deepcopy(base)
     for key, value in override.items():
         if isinstance(value, dict) and isinstance(merged.get(key), dict):
             merged[key] = _deep_merge(merged[key], value)
@@ -65,8 +88,8 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return merged
 
 
-def load_config() -> dict:
-    """读取并合并全部配置。"""
+def load_file_config() -> dict:
+    """读取 config.json 合并内置默认值（不含环境变量覆盖）。"""
     config = _deep_merge(DEFAULTS, {})
 
     if CONFIG_FILE.is_file():
@@ -77,12 +100,88 @@ def load_config() -> dict:
         except (json.JSONDecodeError, OSError) as exc:
             print(f"⚠️ 配置文件解析失败（{CONFIG_FILE}）: {exc}")
 
+    return config
+
+
+def load_config() -> dict:
+    """读取并合并全部配置（含环境变量覆盖）。"""
+    config = load_file_config()
+
     for (section, key), env_name in ENV_OVERRIDES.items():
         value = os.environ.get(env_name)
         if value not in (None, ""):
             config.setdefault(section, {})[key] = value
 
     return config
+
+
+def save_config(updates: dict) -> dict:
+    """校验并保存配置到 config.json，返回保存后的文件配置。
+
+    只接受 CONFIG_SCHEMA 中列出的配置项，未知配置项会抛出 ConfigError。
+    """
+    if not isinstance(updates, dict):
+        raise ConfigError("配置格式不正确")
+
+    # 先在原始文件内容上合并，避免把默认值全部写死进 config.json
+    current: dict = {}
+    if CONFIG_FILE.is_file():
+        try:
+            loaded = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                current = loaded
+        except (json.JSONDecodeError, OSError) as exc:
+            print(f"⚠️ 配置文件解析失败（{CONFIG_FILE}）: {exc}")
+
+    cleaned: dict = {}
+    for section, values in updates.items():
+        if section not in CONFIG_SCHEMA:
+            raise ConfigError(f"未知配置分组：{section}")
+        if not isinstance(values, dict):
+            raise ConfigError(f"配置分组 {section} 格式不正确")
+        allowed = CONFIG_SCHEMA[section]
+        for key, value in values.items():
+            if key not in allowed:
+                raise ConfigError(f"未知配置项：{section}.{key}")
+            expected = allowed[key]
+            if expected is int:
+                if value in ("", None):
+                    value = 0
+                if isinstance(value, bool):
+                    raise ConfigError(f"{section}.{key} 必须是整数")
+                try:
+                    value = int(value)
+                except (TypeError, ValueError):
+                    raise ConfigError(f"{section}.{key} 必须是整数")
+            elif expected is str:
+                value = str(value or "").strip()
+            cleaned.setdefault(section, {})[key] = value
+
+    # 逐项校验
+    for section, values in cleaned.items():
+        for key, value in values.items():
+            if key == "retention_days" and value < 0:
+                raise ConfigError("回收站保留天数不能小于 0")
+            if key == "port" and not (1 <= value <= 65535):
+                raise ConfigError("端口必须在 1-65535 之间")
+            if key in ("dir", "file", "host") and not value:
+                raise ConfigError(f"{section}.{key} 不能为空")
+            if key in ("dir", "file") and ".." in value:
+                raise ConfigError(f"{section}.{key} 不能包含 ..")
+
+    merged_raw = _deep_merge(current, cleaned)
+    tmp = CONFIG_FILE.with_suffix(".json.tmp")
+    try:
+        tmp.write_text(
+            json.dumps(merged_raw, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        tmp.replace(CONFIG_FILE)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+
+    return load_file_config()
 
 
 def resolve_path(value: str | os.PathLike) -> Path:
@@ -140,3 +239,17 @@ def server_port() -> int:
         return int(load_config()["server"]["port"])
     except (TypeError, ValueError):
         return 8000
+
+
+def trash_dir() -> Path:
+    """回收站目录。"""
+    return resolve_path(load_config()["trash"]["dir"])
+
+
+def trash_retention_days() -> int:
+    """回收站自动清理保留天数；0 表示关闭。"""
+    try:
+        days = int(load_config()["trash"].get("retention_days", 0))
+    except (TypeError, ValueError):
+        return 0
+    return max(0, days)

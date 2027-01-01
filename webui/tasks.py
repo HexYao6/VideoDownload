@@ -63,6 +63,7 @@ class DownloadTask:
     title: str = ""
     uploader: str = ""
     quality: str = ""
+    format_id: str | None = None
     error: str | None = None
     created_at: float = field(default_factory=time.time)
     finished_at: float | None = None
@@ -81,6 +82,7 @@ class DownloadTask:
             "title": self.title,
             "uploader": self.uploader,
             "quality": self.quality,
+            "formatId": self.format_id,
             "error": self.error,
             "createdAt": self.created_at,
             "finishedAt": self.finished_at,
@@ -151,6 +153,7 @@ def _download_sync(bvid: str, task: DownloadTask) -> None:
             bvid,
             cookie=cookie,
             progress_hook=_make_progress_hook(task),
+            format_id=task.format_id,
         )
 
 
@@ -178,6 +181,14 @@ class TaskManager:
         with self._lock:
             return self._tasks.get(task_id)
 
+    def has_active(self, bvid: str) -> bool:
+        """该 BV 号是否有排队中或正在下载的任务。"""
+        with self._lock:
+            return any(
+                t.bvid == bvid and t.status in ("pending", "running")
+                for t in self._tasks.values()
+            )
+
     def _prune(self) -> None:
         """清理过期任务。"""
         now = time.time()
@@ -190,10 +201,21 @@ class TaskManager:
             for tid in stale:
                 self._tasks.pop(tid, None)
 
-    def start(self, bvid: str) -> DownloadTask:
+    def start(
+        self,
+        bvid: str,
+        format_id: str | None = None,
+        quality_label: str = "",
+    ) -> DownloadTask:
         """登记一个下载任务并排队执行。"""
         self._prune()
-        task = DownloadTask(task_id=uuid.uuid4().hex[:12], bvid=bvid, status="pending")
+        task = DownloadTask(
+            task_id=uuid.uuid4().hex[:12],
+            bvid=bvid,
+            status="pending",
+            format_id=format_id,
+            quality=quality_label,
+        )
         with self._lock:
             self._tasks[task.task_id] = task
         return task

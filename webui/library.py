@@ -12,7 +12,8 @@ from pathlib import Path
 
 import aiofiles
 
-from Bilibili.main import DOWNLOAD_DIR_PATH, _normalize_duration, _normalize_fps
+import appconfig
+from Bilibili.main import _normalize_duration, _normalize_fps
 
 # 视频文件扩展名（按优先级排列，取第一个命中的）
 VIDEO_EXTS = (".mp4", ".webm", ".mkv", ".flv", ".mov", ".m4v", ".ts")
@@ -93,6 +94,19 @@ async def _read_json(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def download_root(download_dir: str | Path | None = None) -> Path:
+    """解析下载根目录；不传时读取当前配置（支持 WebUI 修改后即时生效）。"""
+    return Path(download_dir) if download_dir else appconfig.download_dir()
+
+
+def _is_trash_dir(folder: Path) -> bool:
+    """回收站目录（万一被配置到下载目录内部）不参与扫描。"""
+    try:
+        return folder.resolve() == appconfig.trash_dir().resolve()
+    except OSError:
+        return False
+
+
 def _pick_video_file(folder: Path, bvid: str) -> Path | None:
     """在 up 主目录下找到该 BV 号对应的视频文件。"""
     for ext in VIDEO_EXTS:
@@ -150,13 +164,13 @@ def _build_video(folder: Path, bvid: str, record: dict) -> VideoItem:
 
 async def load_library(download_dir: str | Path | None = None) -> list[UploaderItem]:
     """扫描下载目录，返回 up主列表（按视频数量倒序）。"""
-    root = Path(download_dir or DOWNLOAD_DIR_PATH)
+    root = download_root(download_dir)
     if not root.is_dir():
         return []
 
     uploaders: list[UploaderItem] = []
     for folder in sorted(root.iterdir()):
-        if not folder.is_dir():
+        if not folder.is_dir() or folder.name.startswith(".") or _is_trash_dir(folder):
             continue
 
         up_info = await _read_json(folder / "up.json")
@@ -199,11 +213,11 @@ def find_media_file(bvid: str, *, video: bool, download_dir: str | Path | None =
 
     播放/封面请求会频繁到达，这里直接按目录查找，不构建完整索引。
     """
-    root = Path(download_dir or DOWNLOAD_DIR_PATH)
+    root = download_root(download_dir)
     if not root.is_dir():
         return None
     for folder in root.iterdir():
-        if not folder.is_dir():
+        if not folder.is_dir() or folder.name.startswith(".") or _is_trash_dir(folder):
             continue
         if video:
             found = _pick_video_file(folder, bvid)

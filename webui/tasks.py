@@ -109,6 +109,10 @@ class _Quiet:
 def _make_progress_hook(task: DownloadTask):
     """构造 yt-dlp 进度回调，把下载状态同步到任务对象上。"""
 
+    # 视频与音频是分两个文件下载的，yt-dlp 会为每个文件各报一次进度。
+    # 如果只记录最后一次回调，最终显示的会变成音轨大小，所以按文件累计。
+    streams: dict[str, dict] = {}
+
     def hook(data: dict) -> None:
         # yt-dlp 传入的元数据键是 info_dict
         info = data.get("info_dict") or data.get("info") or {}
@@ -116,23 +120,40 @@ def _make_progress_hook(task: DownloadTask):
             task.title = str(info["title"])
         if info.get("uploader"):
             task.uploader = str(info["uploader"])
-        if info.get("height"):
+        # 只在任务还没显示清晰度时用回调兜底，避免被第二条流（音轨）覆盖
+        if info.get("height") and not task.quality:
             from Bilibili.main import _quality_label
 
             task.quality = _quality_label(info.get("height"), info.get("fps"))
 
         status = data.get("status")
+        filename = data.get("filename") or ""
         if status == "downloading":
             downloaded = data.get("downloaded_bytes") or 0
             total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
-            task.downloaded = int(downloaded)
-            task.total = int(total)
-            task.percent = (downloaded / total * 100) if total else 0.0
+            if filename:
+                streams[filename] = {"downloaded": int(downloaded), "total": int(total)}
+                task.downloaded = sum(s["downloaded"] for s in streams.values())
+                task.total = sum(s["total"] for s in streams.values())
+            else:
+                task.downloaded = int(downloaded)
+                task.total = int(total)
+            task.percent = (
+                (task.downloaded / task.total * 100) if task.total else 0.0
+            )
             task.speed = data.get("speed")
             task.eta = data.get("eta")
             task.phase = "下载中"
         elif status == "finished":
             # 字节下载完毕，接下来是合并音视频流
+            if filename:
+                stream = streams.setdefault(filename, {"downloaded": 0, "total": 0})
+                size = int(data.get("total_bytes") or stream["total"] or 0)
+                stream["downloaded"] = size or stream["downloaded"]
+                if size:
+                    stream["total"] = size
+                task.downloaded = sum(s["downloaded"] for s in streams.values())
+                task.total = sum(s["total"] for s in streams.values()) or task.downloaded
             task.percent = 100.0
             task.phase = "合并处理中"
         elif status == "error":
@@ -144,6 +165,7 @@ def _make_progress_hook(task: DownloadTask):
 def _download_sync(bvid: str, task: DownloadTask) -> None:
     """真正执行下载的同步函数（运行在线程池里）。"""
     from Bilibili.main import download_bilibili_video
+    from webui.library import find_media_file
 
     cookie_path = cookie_file()
     cookie = str(cookie_path) if cookie_path.is_file() else None
@@ -155,6 +177,19 @@ def _download_sync(bvid: str, task: DownloadTask) -> None:
             progress_hook=_make_progress_hook(task),
             format_id=task.format_id,
         )
+
+    # 下载过程中统计的是各条流（视频 + 音轨）之和，合并成 mp4 后大小会变，
+    # 这里以最终落盘文件的真实体积为准，避免显示成音轨大小。
+    final_file = find_media_file(bvid, video=True)
+    if final_file is not None:
+        try:
+            size = final_file.stat().st_size
+        except OSError:
+            size = 0
+        if size:
+            task.downloaded = size
+            task.total = size
+            task.percent = 100.0
 
 
 class TaskManager:
